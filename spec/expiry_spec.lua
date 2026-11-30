@@ -242,6 +242,15 @@ describe("expiry", function()
     assert.matches("auto-ssl: issuing renewal certificate failed: dehydrated failure", error_log, nil, true)
     assert.matches("auto-ssl: existing certificate is expired, deleting: unresolvable-sdjfklsdjf.example", error_log, nil, true)
 
+    -- The command line is logged when dehydrated fails, and must not leak the
+    -- hook server's secret.
+    local secret_httpc = http.new()
+    local secret_res, secret_err = secret_httpc:request_uri("http://127.0.0.1:9080/hook-server-secret")
+    assert.equal(nil, secret_err)
+    assert.string(secret_res.body)
+    assert.matches("HOOK_SECRET=***", error_log, nil, true)
+    assert.Not.matches("HOOK_SECRET=" .. secret_res.body, error_log, nil, true)
+
     -- Verify that the valid cert still remains (despite being marked as
     -- expired).
     content = assert(file.read(cert_path))

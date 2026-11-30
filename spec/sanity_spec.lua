@@ -644,6 +644,54 @@ describe("sanity", function()
     assert.matches("^domain:ocsp:%x+$", data["keys"][1])
   end)
 
+  describe("lets_encrypt provider", function()
+    local lets_encrypt = require "resty.auto-ssl.ssl_providers.lets_encrypt"
+
+    it("rejects an empty domain before dehydrated and cleanup can wipe the certs directory", function()
+      -- Cleaning up for an empty domain resolves the path to
+      -- <dir>/letsencrypt/certs/ and removes every certificate stored there.
+      local tmp = "spec/tmp/lets_encrypt_provider"
+      assert(dir.makepath(tmp))
+      dir.rmtree(tmp)
+      local certs = tmp .. "/letsencrypt/certs"
+      assert(dir.makepath(certs))
+      local marker = certs .. "/marker"
+      local handle = assert(io.open(marker, "w"))
+      handle:close()
+
+      ngx.shared.auto_ssl_settings:set("hook_server:secret", "secret")
+
+      local instance = {
+        lua_root = "build",
+        get = function(_, key)
+          if key == "dir" then
+            return tmp
+          elseif key == "hook_server_port" then
+            return 9080
+          end
+        end,
+        storage = { get_cert = function() return nil end },
+      }
+
+      local cert, issue_err = lets_encrypt.issue_cert(instance, "")
+      assert.equal(nil, cert)
+      assert.matches("invalid domain", issue_err, nil, true)
+
+      local reopened = io.open(marker)
+      assert.is_truthy(reopened)
+      reopened:close()
+    end)
+
+    it("reports a missing dir from cleanup", function()
+      local instance = { get = function() return nil end }
+
+      local ran, ok, cleanup_err = pcall(lets_encrypt.cleanup, instance, "example.com")
+      assert.is_true(ran, tostring(ok))
+      assert.equal(nil, ok)
+      assert.matches("dir must be a string", cleanup_err, nil, true)
+    end)
+  end)
+
   describe("lua_root", function()
     it("fails with a readable error when the module cannot be located", function()
       local searchpath = package.searchpath

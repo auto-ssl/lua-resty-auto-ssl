@@ -2,8 +2,36 @@ local _M = {}
 
 local shell_execute = require "resty.auto-ssl.utils.shell_execute"
 
+-- `cleanup` builds a path by concatenating the domain and later hands it to
+-- `rm -rf`, so anything that is not a plain label (or worse, resolves back to
+-- the parent) wipes unrelated certificates.
+local function validate_domain(domain)
+  if type(domain) ~= "string" then
+    return nil, "invalid domain: expected a string"
+  end
+
+  if domain == "" or domain == "." or domain == ".." or string.find(domain, "/", 1, true) then
+    return nil, "invalid domain: " .. domain
+  end
+
+  return true
+end
+
+-- Keep the hook server secret out of the error logs.
+local function mask_secret(command, secret)
+  if not command or not secret then
+    return command
+  end
+
+  return (string.gsub(command, "HOOK_SECRET=" .. secret, "HOOK_SECRET=***", 1))
+end
+
 function _M.issue_cert(auto_ssl_instance, domain)
-  assert(type(domain) == "string", "domain must be a string")
+  local valid, validation_err = validate_domain(domain)
+  if not valid then
+    ngx.log(ngx.ERR, "auto-ssl: ", validation_err)
+    return nil, validation_err
+  end
 
   local lua_root = auto_ssl_instance.lua_root
   assert(type(lua_root) == "string", "lua_root must be a string")
@@ -44,7 +72,7 @@ function _M.issue_cert(auto_ssl_instance, domain)
   _M.cleanup(auto_ssl_instance, domain)
 
   if result["status"] ~= 0 then
-    ngx.log(ngx.ERR, "auto-ssl: dehydrated failed: ", result["command"], " status: ", result["status"], " out: ", result["output"], " err: ", err)
+    ngx.log(ngx.ERR, "auto-ssl: dehydrated failed: ", mask_secret(result["command"], hook_secret), " status: ", result["status"], " out: ", result["output"], " err: ", err)
     return nil, "dehydrated failure"
   end
 
@@ -67,10 +95,18 @@ function _M.issue_cert(auto_ssl_instance, domain)
 end
 
 function _M.cleanup(auto_ssl_instance, domain)
-  assert(string.find(domain, "/") == nil)
-  assert(string.find(domain, "%.%.") == nil)
+  local valid, validation_err = validate_domain(domain)
+  if not valid then
+    ngx.log(ngx.ERR, "auto-ssl: ", validation_err, " - skipping dehydrated file cleanup")
+    return nil, validation_err
+  end
 
-  local dir = auto_ssl_instance:get("dir") .. "/letsencrypt/certs/" .. domain
+  local base_dir = auto_ssl_instance:get("dir")
+  if type(base_dir) ~= "string" then
+    return nil, "dir must be a string"
+  end
+
+  local dir = base_dir .. "/letsencrypt/certs/" .. domain
   local _, rm_err = shell_execute({ "rm", "-rf", dir })
   if rm_err then
     ngx.log(ngx.ERR, "auto-ssl: failed to cleanup certs: ", rm_err)
