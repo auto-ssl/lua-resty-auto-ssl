@@ -577,4 +577,34 @@ describe("sanity", function()
     assert.string(data["inspect"])
     assert.matches("not found", data["inspect"], nil, true)
   end)
+
+  describe("lua_root", function()
+    it("fails with a readable error when the module cannot be located", function()
+      local searchpath = package.searchpath
+      package.loaded["resty.auto-ssl"] = nil
+
+      package.searchpath = function() return nil end
+      local ok, err = pcall(require, "resty.auto-ssl")
+
+      package.searchpath = searchpath
+      package.loaded["resty.auto-ssl"] = nil
+
+      assert.is_false(ok)
+      assert.is_truthy(err:find("unable to locate resty.auto-ssl on package.path", 1, true), err)
+    end)
+
+    it("fails with a readable error when the module path has the wrong layout", function()
+      local searchpath = package.searchpath
+      package.loaded["resty.auto-ssl"] = nil
+
+      package.searchpath = function() return "resty/auto-ssl.lua" end
+      local ok, err = pcall(require, "resty.auto-ssl")
+
+      package.searchpath = searchpath
+      package.loaded["resty.auto-ssl"] = nil
+
+      assert.is_false(ok)
+      assert.is_truthy(err:find("unable to determine lua_root of resty.auto-ssl from resty/auto-ssl.lua", 1, true), err)
+    end)
+  end)
 end)
