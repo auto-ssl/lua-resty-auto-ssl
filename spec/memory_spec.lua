@@ -1,5 +1,5 @@
 local cjson = require "cjson.safe"
-local http = require "resty.http"
+local http = require "spec.support.http"
 local server = require "spec.support.server"
 
 describe("memory", function()

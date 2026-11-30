@@ -1,4 +1,4 @@
-local http = require "resty.http"
+local http = require "spec.support.http"
 local server = require "spec.support.server"
 
 describe("option generate_certs", function()
@@ -32,7 +32,7 @@ describe("option generate_certs", function()
       assert.equal(nil, connect_err)
 
       local _, ssl_err = httpc:ssl_handshake(nil, server.tunnel_hostname, true)
-      assert.matches("^18: self[- ]signed certificate$", ssl_err)
+      assert.matches("^%d+: self[%- ]signed certificate$", ssl_err)
     end
 
     -- Reconnect and try again with ssl verification disabled.

@@ -1,4 +1,4 @@
-local http = require "resty.http"
+local http = require "spec.support.http"
 local server = require "spec.support.server"
 
 describe("hook secret", function()

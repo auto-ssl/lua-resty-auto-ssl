@@ -1,4 +1,4 @@
-local http = require "resty.http"
+local http = require "spec.support.http"
 local server = require "spec.support.server"
 
 local function make_http_requests()
@@ -61,7 +61,8 @@ describe("multiple workers", function()
       table.insert(threads, ngx.thread.spawn(make_http_requests))
     end
     for _, thread in ipairs(threads) do
-      ngx.thread.wait(thread)
+      local ok, thread_err = ngx.thread.wait(thread)
+      assert.is_true(ok, thread_err)
     end
 
     local error_log = server.nginx_error_log_tail:read()
@@ -76,7 +77,8 @@ describe("multiple workers", function()
       table.insert(threads, ngx.thread.spawn(make_http_requests))
     end
     for _, thread in ipairs(threads) do
-      ngx.thread.wait(thread)
+      local ok, thread_err = ngx.thread.wait(thread)
+      assert.is_true(ok, thread_err)
     end
 
     -- Report the total number of successful requests across all the parallel

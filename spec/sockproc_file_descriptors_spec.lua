@@ -1,14 +1,25 @@
 local cjson = require "cjson.safe"
-local http = require "resty.http"
+local http = require "spec.support.http"
 local server = require "spec.support.server"
 local shell_blocking = require "shell-games"
 
+local expected_fds = {
+  "f0", "n/dev/null",
+  "f1", "n/dev/null",
+  "f2", "n/dev/null",
+  "f3", "n/tmp/shell.sock",
+}
+
 local function get_sockproc_file_descriptors(as_user, expect_no_results)
   local result, shell_err = shell_blocking.capture({ "sudo", "-u", as_user, "lsof", "-n", "-P", "-l", "-R", "-c", "sockproc", "-a", "-d", "0-255", "-F", "pnf" })
-  if expect_no_results and shell_err and result["output"] == "" then
+  if expect_no_results and (not result or result["output"] == "") then
+    if result and result["output"] ~= "" then
+      return nil
+    end
     return {}
   end
   assert.equal(nil, shell_err)
+  assert.is_table(result)
 
   -- Collect the fd/name pairs. Entries describing the sockproc binary itself
   -- (and the qemu/rosetta loader when the image runs under emulation) are not
@@ -66,16 +77,12 @@ describe("sockproc file descriptors", function()
     assert.equal(200, res.status)
     local data, json_err = cjson.decode(res.body)
     assert.equal(nil, json_err)
+    assert.is_table(data)
     local lua_root = data["lua_root"]
-    assert.String(lua_root)
+    assert.string(lua_root)
 
     -- Already running
-    assert.same({
-      "f0", "n/dev/null",
-      "f1", "n/dev/null",
-      "f2", "n/dev/null",
-      "f3", "n/tmp/shell.sock",
-    }, get_sockproc_file_descriptors("root"))
+    assert.same(expected_fds, get_sockproc_file_descriptors("root"))
 
     -- sockproc not running
     server.stop_sockproc()
@@ -84,22 +91,12 @@ describe("sockproc file descriptors", function()
     -- current dir as current user
     server.stop_sockproc()
     shell_blocking.capture_combined({ lua_root .. "/bin/resty-auto-ssl/start_sockproc" }, { umask = "0022" })
-    assert.same({
-      "f0", "n/dev/null",
-      "f1", "n/dev/null",
-      "f2", "n/dev/null",
-      "f3", "n/tmp/shell.sock",
-    }, get_sockproc_file_descriptors("root"))
+    assert.same(expected_fds, get_sockproc_file_descriptors("root"))
 
     -- /tmp dir as current user
     server.stop_sockproc()
     shell_blocking.capture_combined({ lua_root .. "/bin/resty-auto-ssl/start_sockproc" }, { umask = "0022", chdir = "/tmp" })
-    assert.same({
-      "f0", "n/dev/null",
-      "f1", "n/dev/null",
-      "f2", "n/dev/null",
-      "f3", "n/tmp/shell.sock",
-    }, get_sockproc_file_descriptors("root"))
+    assert.same(expected_fds, get_sockproc_file_descriptors("root"))
   end)
 
   it("starts sockproc only once when called concurrently", function()
@@ -161,16 +158,12 @@ describe("sockproc file descriptors", function()
     assert.equal(200, res.status)
     local data, json_err = cjson.decode(res.body)
     assert.equal(nil, json_err)
+    assert.is_table(data)
     local lua_root = data["lua_root"]
-    assert.String(lua_root)
+    assert.string(lua_root)
 
     -- Already running
-    assert.same({
-      "f0", "n/dev/null",
-      "f1", "n/dev/null",
-      "f2", "n/dev/null",
-      "f3", "n/tmp/shell.sock",
-    }, get_sockproc_file_descriptors(server.nobody_user))
+    assert.same(expected_fds, get_sockproc_file_descriptors(server.nobody_user))
 
     -- sockproc not running
     server.stop_sockproc()
@@ -179,21 +172,11 @@ describe("sockproc file descriptors", function()
     -- current dir as current user
     server.stop_sockproc()
     shell_blocking.capture_combined({ "sudo", "-u", server.nobody_user, lua_root .. "/bin/resty-auto-ssl/start_sockproc" }, { umask = "0022" })
-    assert.same({
-      "f0", "n/dev/null",
-      "f1", "n/dev/null",
-      "f2", "n/dev/null",
-      "f3", "n/tmp/shell.sock",
-    }, get_sockproc_file_descriptors(server.nobody_user))
+    assert.same(expected_fds, get_sockproc_file_descriptors(server.nobody_user))
 
     -- /tmp dir as current user
     server.stop_sockproc()
     shell_blocking.capture_combined({ "sudo", "-u", server.nobody_user, lua_root .. "/bin/resty-auto-ssl/start_sockproc" }, { umask = "0022", chdir = "/tmp" })
-    assert.same({
-      "f0", "n/dev/null",
-      "f1", "n/dev/null",
-      "f2", "n/dev/null",
-      "f3", "n/tmp/shell.sock",
-    }, get_sockproc_file_descriptors(server.nobody_user))
+    assert.same(expected_fds, get_sockproc_file_descriptors(server.nobody_user))
   end)
 end)

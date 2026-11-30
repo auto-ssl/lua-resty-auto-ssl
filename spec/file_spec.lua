@@ -2,7 +2,7 @@ local cjson = require "cjson.safe"
 local file = require "pl.file"
 local pl_dir = require "pl.dir"
 local file_adapter = require "resty.auto-ssl.storage_adapters.file"
-local http = require "resty.http"
+local http = require "spec.support.http"
 local server = require "spec.support.server"
 
 local function new_adapter(dir)
@@ -21,9 +21,11 @@ describe("file", function()
 
   describe("adapter", function()
     local dir
+    local adapter_count = 0
 
     before_each(function()
-      dir = server.test_dir .. "/adapter"
+      adapter_count = adapter_count + 1
+      dir = server.test_dir .. "/adapter-" .. adapter_count
       assert(pl_dir.makepath(dir))
     end)
 

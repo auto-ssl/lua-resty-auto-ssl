@@ -1,6 +1,6 @@
 local cjson = require "cjson.safe"
 local file = require "pl.file"
-local http = require "resty.http"
+local http = require "spec.support.http"
 local server = require "spec.support.server"
 
 describe("renewal", function()

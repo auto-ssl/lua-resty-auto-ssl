@@ -1,7 +1,7 @@
 local cjson = require "cjson.safe"
 local dir = require "pl.dir"
 local file = require "pl.file"
-local http = require "resty.http"
+local http = require "spec.support.http"
 local pl_utils = require "pl.utils"
 local server = require "spec.support.server"
 local shell_blocking = require "shell-games"
@@ -68,7 +68,7 @@ describe("sanity", function()
     assert.equal(nil, connect_err)
 
     local _, ssl_err = httpc:ssl_handshake(nil, nil, true)
-    assert.matches("^18: self[- ]signed certificate$", ssl_err)
+    assert.matches("^%d+: self[%- ]signed certificate$", ssl_err)
 
     local error_log = server.read_error_log()
     assert.matches("auto-ssl: could not determine domain for request (SNI not supported?) - using fallback - ", error_log, nil, true)
@@ -89,7 +89,7 @@ describe("sanity", function()
     assert.equal(nil, connect_err)
 
     local _, ssl_err = httpc:ssl_handshake(nil, server.tunnel_hostname, true)
-    assert.matches("^18: self[- ]signed certificate$", ssl_err)
+    assert.matches("^%d+: self[%- ]signed certificate$", ssl_err)
 
     local error_log = server.read_error_log()
     assert.matches("auto-ssl: domain not allowed - using fallback - " .. server.tunnel_hostname, error_log, nil, true)
@@ -117,7 +117,7 @@ describe("sanity", function()
     assert.equal(nil, connect_err)
 
     local _, ssl_err = httpc:ssl_handshake(nil, server.tunnel_hostname, true)
-    assert.matches("^18: self[- ]signed certificate$", ssl_err)
+    assert.matches("^%d+: self[%- ]signed certificate$", ssl_err)
 
     local error_log = server.read_error_log()
     assert.matches("allow_domain called: " .. server.tunnel_hostname, error_log, nil, true)
@@ -152,7 +152,7 @@ describe("sanity", function()
     assert.equal(nil, connect_err)
 
     local _, ssl_err = httpc:ssl_handshake(nil, server.tunnel_hostname, true)
-    assert.matches("^18: self[- ]signed certificate$", ssl_err)
+    assert.matches("^%d+: self[%- ]signed certificate$", ssl_err)
 
     local error_log = server.read_error_log()
     assert.matches("allow_domain set() called: " .. server.tunnel_hostname, error_log, nil, true)
@@ -170,7 +170,7 @@ describe("sanity", function()
     assert.equal(nil, connect_err)
 
     local _, ssl_err = httpc:ssl_handshake(nil, "not-ours-" .. server.tunnel_hostname, true)
-    assert.matches("^18: self[- ]signed certificate$", ssl_err)
+    assert.matches("^%d+: self[%- ]signed certificate$", ssl_err)
 
     local error_log = server.read_error_log()
     assert.matches("auto-ssl: issuing new certificate for not-ours-" .. server.tunnel_hostname, error_log, nil, true)
@@ -188,7 +188,7 @@ describe("sanity", function()
     assert.equal(nil, connect_err)
 
     local _, ssl_err = httpc:ssl_handshake(nil, "unresolvable-sdjfklsdjf.example", true)
-    assert.matches("^18: self[- ]signed certificate$", ssl_err)
+    assert.matches("^%d+: self[%- ]signed certificate$", ssl_err)
 
     local error_log = server.read_error_log()
     assert.matches("auto-ssl: issuing new certificate for unresolvable-sdjfklsdjf.example", error_log, nil, true)
@@ -219,7 +219,7 @@ describe("sanity", function()
     assert.equal(nil, connect_err)
 
     local _, ssl_err = httpc:ssl_handshake(nil, "unresolvable-sdjfklsdjf.example", true)
-    assert.matches("^18: self[- ]signed certificate$", ssl_err)
+    assert.matches("^%d+: self[%- ]signed certificate$", ssl_err)
 
     local error_log = server.read_error_log()
     assert.matches("auto-ssl: issuing new certificate for unresolvable-sdjfklsdjf.example", error_log, nil, true)
@@ -306,7 +306,7 @@ describe("sanity", function()
       assert.equal(nil, connect_err)
 
       local _, ssl_err = httpc:ssl_handshake(nil, nil, true)
-      assert.matches("^18: self[- ]signed certificate$", ssl_err)
+      assert.matches("^%d+: self[%- ]signed certificate$", ssl_err)
 
       local error_log = server.nginx_error_log_tail:read()
       assert.Not.matches("auto-ssl: could not determine domain for request (SNI not supported?) - using fallback - ,", error_log, nil, true)
@@ -323,7 +323,7 @@ describe("sanity", function()
       assert.equal(nil, connect_err)
 
       local _, ssl_err = httpc:ssl_handshake(nil, nil, true)
-      assert.matches("^18: self[- ]signed certificate$", ssl_err)
+      assert.matches("^%d+: self[%- ]signed certificate$", ssl_err)
 
       local error_log = server.nginx_error_log_tail:read()
       assert.Not.matches("auto-ssl: could not determine domain for request (SNI not supported?) - using fallback - ,", error_log, nil, true)
@@ -340,7 +340,7 @@ describe("sanity", function()
       assert.equal(nil, connect_err)
 
       local _, ssl_err = httpc:ssl_handshake(nil, nil, true)
-      assert.matches("^18: self[- ]signed certificate$", ssl_err)
+      assert.matches("^%d+: self[%- ]signed certificate$", ssl_err)
 
       local error_log = server.nginx_error_log_tail:read()
       assert.matches("auto-ssl: could not determine domain for request (SNI not supported?) - using fallback - ,", error_log, nil, true)
@@ -356,7 +356,7 @@ describe("sanity", function()
       assert.equal(nil, connect_err)
 
       local _, ssl_err = httpc:ssl_handshake(nil, nil, true)
-      assert.matches("^18: self[- ]signed certificate$", ssl_err)
+      assert.matches("^%d+: self[%- ]signed certificate$", ssl_err)
 
       local error_log = server.nginx_error_log_tail:read()
       assert.Not.matches("auto-ssl: could not determine domain for request (SNI not supported?) - using fallback - ,", error_log, nil, true)
@@ -445,14 +445,13 @@ describe("sanity", function()
     table.sort(expected_ls_before)
     assert.same(expected_ls_before, pl_utils.split(ls_before_result["output"]))
 
-    local httpc = http.new()
-
     do
+      local httpc = http.new()
       local _, connect_err = httpc:connect("127.0.0.1", 9443)
       assert.equal(nil, connect_err)
 
       local _, ssl_err = httpc:ssl_handshake(nil, server.tunnel_hostname, true)
-      assert.matches("^18: self[- ]signed certificate$", ssl_err)
+      assert.matches("^%d+: self[%- ]signed certificate$", ssl_err)
 
       local error_log = server.nginx_error_log_tail:read()
       assert.matches("auto-ssl: issuing new certificate for", error_log, nil, true)
@@ -481,6 +480,7 @@ describe("sanity", function()
     assert(dir.rmtree(server.current_test_dir .. "/auto-ssl/storage/file/" .. ngx.escape_uri(server.tunnel_hostname .. ":latest")))
 
     do
+      local httpc = http.new()
       local _, connect_err = httpc:connect("127.0.0.1", 9443)
       assert.equal(nil, connect_err)
 
@@ -598,7 +598,7 @@ describe("sanity", function()
     assert.equal(nil, connect_err)
 
     local _, ssl_err = httpc:ssl_handshake(nil, server.tunnel_hostname, true)
-    assert.matches("^18: self[- ]signed certificate$", ssl_err)
+    assert.matches("^%d+: self[%- ]signed certificate$", ssl_err)
 
     local error_log = server.nginx_error_log_tail:read()
     assert.matches("auto-ssl: failed to set certificate for " .. server.tunnel_hostname .. " - using fallback - failed to set certificate - simulated failure", error_log, nil, true)

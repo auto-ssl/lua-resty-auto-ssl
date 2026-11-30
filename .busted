@@ -9,6 +9,10 @@ return {
     ["shuffle-files"] = true,
     ["shuffle-tests"] = true,
 
+    -- Reproduce an order-dependent failure by setting BUSTED_SEED to the seed
+    -- that busted printed for the failing run.
+    seed = tonumber(os.getenv("BUSTED_SEED")),
+
     -- Disable auto-insulate so we can persist processes (like redis and the tunnel)
     -- across test files.
     ["auto-insulate"] = false,

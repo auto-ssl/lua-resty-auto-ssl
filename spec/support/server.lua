@@ -22,7 +22,7 @@ _M.redis_process = nil
 
 _M.root_dir = path.dirname(path.dirname(path.dirname(path.abspath(debug.getinfo(1, "S").short_src))))
 _M.dehydrated_persist_accounts_dir = _M.root_dir .. "/spec/tmp/dehydrated-accounts"
-_M.test_dir = "/tmp/resty-auto-ssl-test"
+_M.test_dir = os.getenv("AUTO_SSL_TEST_DIR") or "/tmp/resty-auto-ssl-test"
 _M.tunnel_test_dir = _M.test_dir .. "/tunnel"
 _M.redis_test_dir = _M.test_dir .. "/redis"
 _M.tests_test_dir = _M.test_dir .. "/tests"
@@ -37,14 +37,50 @@ local nginx_path = ngx.re.gsub(os.getenv("PATH"), [[[^:]+/resty-auto-ssl-test-lu
 local nginx_lua_path = ngx.re.gsub(os.getenv("LUA_PATH"), [[[^;]+/resty-auto-ssl-test-luarocks/[^;]+;]], "")
 local nginx_lua_cpath = ngx.re.gsub(os.getenv("LUA_CPATH"), [[[^;]+/resty-auto-ssl-test-luarocks/[^;]+;]], "")
 
-local function kill(proc)
+local function is_running(proc)
+  if not proc then
+    return false
+  end
+
+  -- Signal 0 only checks for existence. A child that has already been reaped
+  -- (as kill() below does) is not reachable any more, so the recorded pid
+  -- counts as gone.
+  return proc:kill(0) == nil
+end
+
+-- Terminate a child and make sure it is really gone. A child that ignores
+-- SIGTERM, or one that is stuck, must not hang the suite.
+function _M.kill(proc)
+  if not proc then
+    return
+  end
+
   local pid = proc:pid()
   proc:kill()
-  process.waitpid(pid)
+
+  for _ = 1, 50 do
+    if process.waitpid(pid, process.WNOHANG) then
+      return
+    end
+    ngx.sleep(0.1)
+  end
+
+  ngx.log(ngx.WARN, "auto-ssl: process ", pid, " ignored SIGTERM, killing it")
 
   proc:kill(6)
   proc:kill(9)
+
+  for _ = 1, 50 do
+    if process.waitpid(pid, process.WNOHANG) then
+      return
+    end
+    ngx.sleep(0.1)
+  end
+
+  ngx.log(ngx.WARN, "auto-ssl: process ", pid, " could not be reaped")
 end
+
+local kill = _M.kill
 
 local function start_tunnel()
   if _M.tunnel_hostname then
@@ -100,11 +136,16 @@ local function start_tunnel()
 end
 
 local function start_redis()
-  if not _M.redis_process then
+  if not is_running(_M.redis_process) then
+    _M.redis_process = nil
     assert(dir.makepath(_M.redis_test_dir))
     assert(file.write(_M.redis_test_dir .. "/redis.conf", redis_template({
       redis_test_dir = _M.redis_test_dir,
     })))
+    -- Truncate first: read_until matches the accumulated buffer, so a leftover
+    -- "Ready to accept" from a previous run would satisfy it before the new
+    -- server listens.
+    assert(file.write(_M.redis_test_dir .. "/redis.log", ""))
 
     local redis_process, err = process.exec("redis-server", { _M.redis_test_dir .. "/redis.conf" })
     _M.redis_process = redis_process
@@ -232,9 +273,11 @@ function _M.start(options)
     ["LUA_CPATH"] = nginx_lua_cpath,
   }
 
-  local ld_preload = os.getenv("LD_PRELOAD")
-  if ld_preload then
-    nginx_env["LD_PRELOAD"] = ld_preload
+  for _, name in ipairs({ "LD_PRELOAD", "LD_LIBRARY_PATH", "TZ", "HOME", "LANG" }) do
+    local value = os.getenv(name)
+    if value then
+      nginx_env[name] = value
+    end
   end
 
   local attempts = 3

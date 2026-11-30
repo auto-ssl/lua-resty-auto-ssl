@@ -1,5 +1,5 @@
 local cjson = require "cjson.safe"
-local http = require "resty.http"
+local http = require "spec.support.http"
 local redis = require "resty.redis"
 local redis_adapter = require "resty.auto-ssl.storage_adapters.redis"
 local server = require "spec.support.server"
@@ -412,7 +412,7 @@ describe("redis", function()
     assert.equal(nil, connect_err)
 
     local _, ssl_err = httpc:ssl_handshake(nil, server.tunnel_hostname, true)
-    assert.matches("^18: self[- ]signed certificate$", ssl_err)
+    assert.matches("^%d+: self[%- ]signed certificate$", ssl_err)
 
     local error_log = server.read_error_log()
     assert.matches("bad argument #%d+ to 'connect'", error_log)

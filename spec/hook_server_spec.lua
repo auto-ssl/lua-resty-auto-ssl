@@ -1,4 +1,4 @@
-local http = require "resty.http"
+local http = require "spec.support.http"
 local resty_random = require "resty.random"
 local server = require "spec.support.server"
 local str = require "resty.string"

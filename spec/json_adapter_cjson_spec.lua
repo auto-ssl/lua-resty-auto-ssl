@@ -1,5 +1,5 @@
 local cjson = require "cjson.safe"
-local http = require "resty.http"
+local http = require "spec.support.http"
 local redis = require "resty.redis"
 local server = require "spec.support.server"
 
