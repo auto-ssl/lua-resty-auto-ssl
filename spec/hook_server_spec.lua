@@ -1,4 +1,4 @@
-local http = require "resty.http"
+local http = require "spec.support.http"
 local resty_random = require "resty.random"
 local server = require "spec.support.server"
 local str = require "resty.string"
@@ -133,6 +133,68 @@ describe("hook server", function()
     end
     assert.Not.matches("[alert]", error_log, nil, true)
     assert.Not.matches("[emerg]", error_log, nil, true)
+  end)
+
+  it("rejects a request with a wrong hook secret", function()
+    server.start()
+
+    local httpc = http.new()
+    local res, err = httpc:request_uri("http://127.0.0.1:8999/deploy-challenge", {
+      method = "POST",
+      body = "domain=example.com&token_filename=foo&token_value=bar",
+      headers = {
+        ["X-Hook-Secret"] = string.rep("0", 64),
+        ["Content-Type"] = "application/x-www-form-urlencoded",
+      },
+    })
+    assert.equal(nil, err)
+    assert.equal(401, res.status)
+
+    local error_log = server.read_error_log()
+    assert.matches("auto-ssl: unauthorized access to hook server (hook secret did not match)", error_log, nil, true)
+  end)
+
+  it("serves a challenge path with a query string", function()
+    server.start()
+
+    local httpc = http.new()
+    local _, deploy_err = httpc:request_uri("http://127.0.0.1:8999/deploy-challenge", {
+      method = "POST",
+      body = "domain=example.com&token_filename=foo&token_value=bar",
+      headers = {
+        ["X-Hook-Secret"] = get_hook_secret(),
+        ["Content-Type"] = "application/x-www-form-urlencoded",
+      },
+    })
+    assert.equal(nil, deploy_err)
+
+    local res, err = httpc:request_uri("http://127.0.0.1:9080/.well-known/acme-challenge/foo?x=1", {
+      headers = {
+        ["Host"] = "example.com",
+      },
+    })
+    assert.equal(nil, err)
+    assert.equal(200, res.status)
+    assert.equal("bar\n", res.body)
+  end)
+
+  it("rejects deploy-cert when the cert parameter is missing", function()
+    server.start()
+
+    local httpc = http.new()
+    local res, err = httpc:request_uri("http://127.0.0.1:8999/deploy-cert", {
+      method = "POST",
+      body = "domain=example.com&fullchain=foo&privkey=bar&expiry=Jan%201%2000:00:00%202030%20GMT",
+      headers = {
+        ["X-Hook-Secret"] = get_hook_secret(),
+        ["Content-Type"] = "application/x-www-form-urlencoded",
+      },
+    })
+    assert.equal(nil, err)
+    assert.equal(500, res.status)
+
+    local error_log = server.read_error_log()
+    assert.matches("assertion failed!", error_log, nil, true)
   end)
 
   it("successful deploy-challenge", function()

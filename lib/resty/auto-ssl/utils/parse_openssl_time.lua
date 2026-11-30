@@ -15,6 +15,12 @@ local months = {
   Dec = 12,
 }
 
+local days_in_month = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 }
+
+local function is_leap_year(year)
+  return year % 4 == 0 and (year % 100 ~= 0 or year % 400 == 0)
+end
+
 -- Parse the time strings that OpenSSL outputs via ASN1_TIME_print:
 -- https://www.openssl.org/docs/man1.1.1/man3/ASN1_TIME_print.html
 --
@@ -25,16 +31,21 @@ local months = {
 -- > Does not print out the time zone: it either prints out "GMT" or nothing.
 -- > But all certificates complying with RFC5280 et al use GMT anyway.
 return function(time_str)
-  local matches, match_err = ngx.re.match(time_str, [[(?<month>[A-Za-z]{3}) +(?<day>\d{1,2}) +(?<hour>\d{2}):(?<minute>\d{2}):(?<second>\d{2})(?:\.\d+)? +(?<year>-?\d{4})]], "jo")
+  local settings = time_str and tostring(time_str) or ""
+
+  -- Anchored at the end so a trailing garbage run (a fifth year digit, a stray
+  -- note) is not silently ignored, and `(?<year>-?\d{4,})` so an over-long
+  -- year is visible to the range check below instead of being truncated.
+  local matches, match_err = ngx.re.match(settings, [[(?<month>[A-Za-z]{3}) +(?<day>\d{1,2}) +(?<hour>\d{2}):(?<minute>\d{2}):(?<second>\d{2})(?:\.\d+)? +(?<year>-?\d{4,}) *(?:GMT)?$]], "jo")
   if match_err then
     return nil, match_err
   elseif not matches then
-    return nil, "could not parse openssl time string: " .. (tostring(time_str) or "")
+    return nil, "could not parse openssl time string: " .. settings
   end
 
   local month = months[matches["month"]]
   if not month then
-    return nil, "could not parse month in openssl time string: " .. (tostring(time_str) or "")
+    return nil, "could not parse month in openssl time string: " .. settings
   end
 
   local year = tonumber(matches["year"])
@@ -42,6 +53,22 @@ return function(time_str)
   local hour = tonumber(matches["hour"])
   local minute = tonumber(matches["minute"])
   local second = tonumber(matches["second"])
+
+  if year < -9999 or year > 9999 then
+    return nil, "year out of range in openssl time string: " .. settings
+  end
+
+  local month_days = days_in_month[month]
+  if month == 2 and is_leap_year(year) then
+    month_days = 29
+  end
+  if day < 1 or day > month_days then
+    return nil, "invalid day in openssl time string: " .. settings
+  end
+
+  if hour > 23 or minute > 59 or second > 59 then
+    return nil, "invalid time in openssl time string: " .. settings
+  end
 
   -- Convert the parsed time into a unix epoch timestamp. Since the unix
   -- timestamp should always be returned according to UTC, we can't use Lua's

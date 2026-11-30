@@ -1,17 +1,32 @@
 local cjson = require "cjson.safe"
-local http = require "resty.http"
+local http = require "spec.support.http"
 local server = require "spec.support.server"
 local shell_blocking = require "shell-games"
 
+local expected_fds = {
+  "f0", "n/dev/null",
+  "f1", "n/dev/null",
+  "f2", "n/dev/null",
+  "f3", "n/tmp/shell.sock",
+}
+
 local function get_sockproc_file_descriptors(as_user, expect_no_results)
   local result, shell_err = shell_blocking.capture({ "sudo", "-u", as_user, "lsof", "-n", "-P", "-l", "-R", "-c", "sockproc", "-a", "-d", "0-255", "-F", "pnf" })
-  if expect_no_results and shell_err and result["output"] == "" then
+  if expect_no_results and (not result or result["output"] == "") then
+    if result and result["output"] ~= "" then
+      return nil
+    end
     return {}
   end
   assert.equal(nil, shell_err)
+  assert.is_table(result)
 
+  -- Collect the fd/name pairs. Entries describing the sockproc binary itself
+  -- (and the qemu/rosetta loader when the image runs under emulation) are not
+  -- inherited descriptors, so they must not make the assertion arch-dependent.
   local lines = {}
   local index = 1
+  local fd
   for line in string.gmatch(result["output"], "[^\n]+") do
     if index > 1 then
       local _, err
@@ -21,7 +36,15 @@ local function get_sockproc_file_descriptors(as_user, expect_no_results)
       line, _, err = ngx.re.sub(line, "^n/.*logs/error.log$", "n/dev/null")
       assert.equal(nil, err)
 
-      table.insert(lines, line)
+      local fd_match = ngx.re.match(line, "^f(\\d+)$", "jo")
+      if fd_match then
+        fd = fd_match[1]
+      elseif fd and not line:match("^n/.*/sockproc$") and line ~= "n/run/rosetta/rosetta" then
+        -- Renumber so the expectations do not depend on which descriptors the
+        -- loader happens to have open before sockproc starts.
+        table.insert(lines, "f" .. (#lines / 2))
+        table.insert(lines, line)
+      end
     end
 
     index = index + 1
@@ -54,16 +77,12 @@ describe("sockproc file descriptors", function()
     assert.equal(200, res.status)
     local data, json_err = cjson.decode(res.body)
     assert.equal(nil, json_err)
+    assert.is_table(data)
     local lua_root = data["lua_root"]
-    assert.String(lua_root)
+    assert.string(lua_root)
 
     -- Already running
-    assert.same({
-      "f0", "n/dev/null",
-      "f1", "n/dev/null",
-      "f2", "n/dev/null",
-      "f3", "n/tmp/shell.sock",
-    }, get_sockproc_file_descriptors("root"))
+    assert.same(expected_fds, get_sockproc_file_descriptors("root"))
 
     -- sockproc not running
     server.stop_sockproc()
@@ -72,22 +91,49 @@ describe("sockproc file descriptors", function()
     -- current dir as current user
     server.stop_sockproc()
     shell_blocking.capture_combined({ lua_root .. "/bin/resty-auto-ssl/start_sockproc" }, { umask = "0022" })
-    assert.same({
-      "f0", "n/dev/null",
-      "f1", "n/dev/null",
-      "f2", "n/dev/null",
-      "f3", "n/tmp/shell.sock",
-    }, get_sockproc_file_descriptors("root"))
+    assert.same(expected_fds, get_sockproc_file_descriptors("root"))
 
     -- /tmp dir as current user
     server.stop_sockproc()
     shell_blocking.capture_combined({ lua_root .. "/bin/resty-auto-ssl/start_sockproc" }, { umask = "0022", chdir = "/tmp" })
-    assert.same({
-      "f0", "n/dev/null",
-      "f1", "n/dev/null",
-      "f2", "n/dev/null",
-      "f3", "n/tmp/shell.sock",
-    }, get_sockproc_file_descriptors("root"))
+    assert.same(expected_fds, get_sockproc_file_descriptors("root"))
+  end)
+
+  it("starts sockproc only once when called concurrently", function()
+    server.start({
+      auto_ssl_http_server_config = [[
+        location /start-sockproc-twice {
+          content_by_lua_block {
+            ngx.shared.auto_ssl_settings:set("sockproc_started", false)
+            local start_sockproc = require "resty.auto-ssl.utils.start_sockproc"
+
+            local first = ngx.thread.spawn(function()
+              start_sockproc()
+            end)
+            -- Let the first caller get into start() and take the lock.
+            ngx.sleep(0.05)
+            start_sockproc()
+            assert(ngx.thread.wait(first))
+
+            ngx.print("ok")
+          }
+        }
+      ]],
+    })
+
+    local httpc = http.new()
+    -- Consume everything logged during startup so only the request's starts
+    -- are counted.
+    server.nginx_error_log_tail:read()
+
+    local res, err = httpc:request_uri("http://127.0.0.1:9080/start-sockproc-twice")
+    assert.equal(nil, err)
+    assert.equal(200, res.status)
+    assert.equal("ok", res.body)
+
+    local error_log = server.nginx_error_log_tail:read()
+    local _, starts = string.gsub(error_log, "auto%-ssl: starting sockproc", "")
+    assert.equal(1, starts)
   end)
 
   it("does not inherit nginx file descriptors when nginx started from directory workers don't have permissions to", function()
@@ -112,16 +158,12 @@ describe("sockproc file descriptors", function()
     assert.equal(200, res.status)
     local data, json_err = cjson.decode(res.body)
     assert.equal(nil, json_err)
+    assert.is_table(data)
     local lua_root = data["lua_root"]
-    assert.String(lua_root)
+    assert.string(lua_root)
 
     -- Already running
-    assert.same({
-      "f0", "n/dev/null",
-      "f1", "n/dev/null",
-      "f2", "n/dev/null",
-      "f3", "n/tmp/shell.sock",
-    }, get_sockproc_file_descriptors(server.nobody_user))
+    assert.same(expected_fds, get_sockproc_file_descriptors(server.nobody_user))
 
     -- sockproc not running
     server.stop_sockproc()
@@ -130,21 +172,11 @@ describe("sockproc file descriptors", function()
     -- current dir as current user
     server.stop_sockproc()
     shell_blocking.capture_combined({ "sudo", "-u", server.nobody_user, lua_root .. "/bin/resty-auto-ssl/start_sockproc" }, { umask = "0022" })
-    assert.same({
-      "f0", "n/dev/null",
-      "f1", "n/dev/null",
-      "f2", "n/dev/null",
-      "f3", "n/tmp/shell.sock",
-    }, get_sockproc_file_descriptors(server.nobody_user))
+    assert.same(expected_fds, get_sockproc_file_descriptors(server.nobody_user))
 
     -- /tmp dir as current user
     server.stop_sockproc()
     shell_blocking.capture_combined({ "sudo", "-u", server.nobody_user, lua_root .. "/bin/resty-auto-ssl/start_sockproc" }, { umask = "0022", chdir = "/tmp" })
-    assert.same({
-      "f0", "n/dev/null",
-      "f1", "n/dev/null",
-      "f2", "n/dev/null",
-      "f3", "n/tmp/shell.sock",
-    }, get_sockproc_file_descriptors(server.nobody_user))
+    assert.same(expected_fds, get_sockproc_file_descriptors(server.nobody_user))
   end)
 end)
