@@ -53,7 +53,9 @@ describe("memory", function()
     assert.equal(200, fill_res.status)
     local data, json_err = cjson.decode(fill_res.body)
     assert.equal(nil, json_err)
-    assert.equal(2, data["keys"])
+    -- The exact number depends on the shdict slab layout, but almost all of the
+    -- 15 junk entries must have been pushed out.
+    assert.is_true(data["keys"] < 5)
 
     -- Ensure we can make a successful request.
     local _, connect_err = httpc:connect("127.0.0.1", 9443)

@@ -131,6 +131,71 @@ describe("renewal", function()
     end
   end)
 
+  it("returns true, refreshes the expiry and invalidates the cache on a successful renewal", function()
+    server.start()
+
+    local renewal = require "resty.auto-ssl.jobs.renewal"
+    local ssl_provider = require "resty.auto-ssl.ssl_providers.lets_encrypt"
+    local original_issue = ssl_provider.issue_cert
+
+    local domain = "renew-success.example"
+    local cert = {
+      fullchain_pem = "old-fullchain",
+      privkey_pem = "old-privkey",
+      cert_pem = "old-cert",
+      expiry = 1000,
+    }
+    local stored_expiry
+    local unlocked = 0
+
+    local storage = {
+      get_cert = function() return cert end,
+      set_cert = function(_, _, _, _, _, expiry)
+        stored_expiry = expiry
+        return true
+      end,
+      delete_cert = function() return true end,
+      issue_cert_lock = function() return "lock-value" end,
+      issue_cert_unlock = function()
+        unlocked = unlocked + 1
+        return true
+      end,
+    }
+
+    local issue_calls = 0
+    ssl_provider.issue_cert = function(_, issue_domain)
+      issue_calls = issue_calls + 1
+      assert.equal(domain, issue_domain)
+      -- What dehydrated's hook does after a successful renewal.
+      storage:set_cert(issue_domain, "new-fullchain", "new-privkey", "new-cert", ngx.now() + 60 * 24 * 60 * 60)
+      return true
+    end
+
+    local instance = {
+      get = function(_, key)
+        if key == "dir" then
+          return server.current_test_dir .. "/auto-ssl"
+        elseif key == "allow_domain" then
+          return function() return true end
+        end
+      end,
+    }
+
+    ngx.shared.auto_ssl:set("domain:fullchain_der:" .. domain, "stale")
+    ngx.shared.auto_ssl:set("domain:privkey_der:" .. domain, "stale")
+
+    local ok, err = renewal.renew_check_cert(instance, storage, domain)
+    ssl_provider.issue_cert = original_issue
+
+    assert.is_true(ok, err)
+    assert.equal(1, issue_calls)
+    assert.is_number(stored_expiry)
+    assert.is_true(stored_expiry > ngx.now())
+    assert.equal(1, unlocked)
+    assert.is_nil(ngx.shared.auto_ssl:get("domain:fullchain_der:" .. domain))
+    assert.is_nil(ngx.shared.auto_ssl:get("domain:privkey_der:" .. domain))
+  end)
+
   it("keeps renewing other domains when one domain raises", function()
     server.start({
       auto_ssl_pre_new = [[

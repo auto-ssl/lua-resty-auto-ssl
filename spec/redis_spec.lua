@@ -14,6 +14,87 @@ local function new_adapter(options)
   })
 end
 
+-- Issue a certificate through redis storage, wait for the renewal check and
+-- verify the certificate is still served afterwards. Both the plain and the
+-- prefixed storage tests only differ in the config and the stored key.
+local function assert_issue_and_renew(auto_ssl_pre_new, prefix)
+  server.start({ auto_ssl_pre_new = auto_ssl_pre_new })
+
+  do
+    local httpc = http.new()
+    local _, connect_err = httpc:connect("127.0.0.1", 9443)
+    assert.equal(nil, connect_err)
+
+    local _, ssl_err = httpc:ssl_handshake(nil, server.tunnel_hostname, true)
+    assert.equal(nil, ssl_err)
+
+    local res, request_err = httpc:request({ path = "/foo" })
+    assert.equal(nil, request_err)
+    assert.equal(200, res.status)
+
+    local body, body_err = res:read_body()
+    assert.equal(nil, body_err)
+    assert.equal("foo", body)
+
+    local r = redis:new()
+    local redis_connect_ok, redis_connect_err = r:connect("127.0.0.1", 9999)
+    assert.equal(nil, redis_connect_err)
+    assert.truthy(redis_connect_ok)
+
+    local stored_key = server.tunnel_hostname .. ":latest"
+    if prefix then
+      stored_key = prefix .. ":" .. stored_key
+    end
+
+    local get_res, get_err = r:get(stored_key)
+    assert.equal(nil, get_err)
+    assert.string(get_res)
+
+    local data, json_err = cjson.decode(get_res)
+    assert.equal(nil, json_err)
+    assert.string(data["fullchain_pem"])
+
+    local error_log = server.nginx_error_log_tail:read()
+    assert.matches("issuing new certificate for", error_log, nil, true)
+  end
+
+  -- Wait for scheduled renewals to happen (since the check interval is every 1
+  -- second). We don't actually expect the renewal to happen (the cert is too
+  -- new), so the "skipping" message at least proves the renewal fired.
+  ngx.sleep(3)
+
+  local error_log = server.nginx_error_log_tail:read()
+  assert.matches("auto-ssl: checking certificate renewals for", error_log, nil, true)
+  assert.matches("auto-ssl: expiry date is more than 30 days out", error_log, nil, true)
+
+  -- Ensure the existing certificate is still served after the renewal check.
+  do
+    local httpc = http.new()
+    local _, connect_err = httpc:connect("127.0.0.1", 9443)
+    assert.equal(nil, connect_err)
+
+    local _, ssl_err = httpc:ssl_handshake(nil, server.tunnel_hostname, true)
+    assert.equal(nil, ssl_err)
+
+    local res, request_err = httpc:request({ path = "/foo" })
+    assert.equal(nil, request_err)
+    assert.equal(200, res.status)
+
+    local body, body_err = res:read_body()
+    assert.equal(nil, body_err)
+    assert.equal("foo", body)
+
+    error_log = server.nginx_error_log_tail:read()
+    assert.Not.matches("issuing new certificate for", error_log, nil, true)
+  end
+
+  error_log = server.read_error_log()
+  assert.Not.matches("[warn]", error_log, nil, true)
+  assert.Not.matches("[error]", error_log, nil, true)
+  assert.Not.matches("[alert]", error_log, nil, true)
+  assert.Not.matches("[emerg]", error_log, nil, true)
+end
+
 describe("redis", function()
   before_each(server.stop)
   after_each(server.stop)
@@ -122,172 +203,24 @@ describe("redis", function()
   end)
 
   it("issues and renews certificates", function()
-    server.start({
-      auto_ssl_pre_new = [[
-        options["storage_adapter"] = "resty.auto-ssl.storage_adapters.redis"
-        options["redis"] = {
-          port = 9999,
-        }
-        options["renew_check_interval"] = 1
-      ]],
-    })
-
-    do
-      local httpc = http.new()
-      local _, connect_err = httpc:connect("127.0.0.1", 9443)
-      assert.equal(nil, connect_err)
-
-      local _, ssl_err = httpc:ssl_handshake(nil, server.tunnel_hostname, true)
-      assert.equal(nil, ssl_err)
-
-      local res, request_err = httpc:request({ path = "/foo" })
-      assert.equal(nil, request_err)
-      assert.equal(200, res.status)
-
-      local body, body_err = res:read_body()
-      assert.equal(nil, body_err)
-      assert.equal("foo", body)
-
-      local r = redis:new()
-      local redis_connect_ok, redis_connect_err = r:connect("127.0.0.1", 9999)
-      assert.equal(nil, redis_connect_err)
-      assert.truthy(redis_connect_ok)
-
-      local get_res, get_err = r:get(server.tunnel_hostname .. ":latest")
-      assert.equal(nil, get_err)
-      assert.string(get_res)
-
-      local data, json_err = cjson.decode(get_res)
-      assert.equal(nil, json_err)
-      assert.string(data["fullchain_pem"])
-
-      local error_log = server.nginx_error_log_tail:read()
-      assert.matches("issuing new certificate for", error_log, nil, true)
-    end
-
-    -- Wait for scheduled renewals to happen (since the check interval is
-    -- every 1 second).
-    ngx.sleep(3)
-
-    -- Since we don't actually expect the renewal to happen (since our cert
-    -- is too new), we'll ensure that the "skipping" message gets logged (so
-    -- we're at least sure that the renewal was fired.
-    local error_log = server.nginx_error_log_tail:read()
-    assert.matches("auto-ssl: checking certificate renewals for", error_log, nil, true)
-    assert.matches("auto-ssl: expiry date is more than 30 days out", error_log, nil, true)
-
-    -- Next, ensure that that we're still able to access things using the
-    -- existing certificate even after the renewal was triggered.
-    do
-      local httpc = http.new()
-      local _, connect_err = httpc:connect("127.0.0.1", 9443)
-      assert.equal(nil, connect_err)
-
-      local _, ssl_err = httpc:ssl_handshake(nil, server.tunnel_hostname, true)
-      assert.equal(nil, ssl_err)
-
-      local res, request_err = httpc:request({ path = "/foo" })
-      assert.equal(nil, request_err)
-      assert.equal(200, res.status)
-
-      local body, body_err = res:read_body()
-      assert.equal(nil, body_err)
-      assert.equal("foo", body)
-
-      error_log = server.nginx_error_log_tail:read()
-      assert.Not.matches("issuing new certificate for", error_log, nil, true)
-    end
-
-    error_log = server.read_error_log()
-    assert.Not.matches("[warn]", error_log, nil, true)
-    assert.Not.matches("[error]", error_log, nil, true)
-    assert.Not.matches("[alert]", error_log, nil, true)
-    assert.Not.matches("[emerg]", error_log, nil, true)
+    assert_issue_and_renew([[
+      options["storage_adapter"] = "resty.auto-ssl.storage_adapters.redis"
+      options["redis"] = {
+        port = 9999,
+      }
+      options["renew_check_interval"] = 1
+    ]])
   end)
 
   it("issues and renews certificates with redis storage prefix", function()
-    server.start({
-      auto_ssl_pre_new = [[
-        options["storage_adapter"] = "resty.auto-ssl.storage_adapters.redis"
-        options["redis"] = {
-          port = 9999,
-          prefix = "key-prefix",
-        }
-        options["renew_check_interval"] = 1
-      ]],
-    })
-
-    do
-      local httpc = http.new()
-      local _, connect_err = httpc:connect("127.0.0.1", 9443)
-      assert.equal(nil, connect_err)
-
-      local _, ssl_err = httpc:ssl_handshake(nil, server.tunnel_hostname, true)
-      assert.equal(nil, ssl_err)
-
-      local res, request_err = httpc:request({ path = "/foo" })
-      assert.equal(nil, request_err)
-      assert.equal(200, res.status)
-
-      local body, body_err = res:read_body()
-      assert.equal(nil, body_err)
-      assert.equal("foo", body)
-
-      local r = redis:new()
-      local redis_connect_ok, redis_connect_err = r:connect("127.0.0.1", 9999)
-      assert.equal(nil, redis_connect_err)
-      assert.truthy(redis_connect_ok)
-
-      local get_res, get_err = r:get("key-prefix:" .. server.tunnel_hostname .. ":latest")
-      assert.equal(nil, get_err)
-      assert.string(get_res)
-
-      local data, json_err = cjson.decode(get_res)
-      assert.equal(nil, json_err)
-      assert.string(data["fullchain_pem"])
-
-      local error_log = server.nginx_error_log_tail:read()
-      assert.matches("issuing new certificate for", error_log, nil, true)
-    end
-
-    -- Wait for scheduled renewals to happen (since the check interval is
-    -- every 1 second).
-    ngx.sleep(3)
-
-    -- Since we don't actually expect the renewal to happen (since our cert
-    -- is too new), we'll ensure that the "skipping" message gets logged (so
-    -- we're at least sure that the renewal was fired.
-    local error_log = server.nginx_error_log_tail:read()
-    assert.matches("auto-ssl: checking certificate renewals for", error_log, nil, true)
-    assert.matches("auto-ssl: expiry date is more than 30 days out", error_log, nil, true)
-
-    -- Next, ensure that that we're still able to access things using the
-    -- existing certificate even after the renewal was triggered.
-    do
-      local httpc = http.new()
-      local _, connect_err = httpc:connect("127.0.0.1", 9443)
-      assert.equal(nil, connect_err)
-
-      local _, ssl_err = httpc:ssl_handshake(nil, server.tunnel_hostname, true)
-      assert.equal(nil, ssl_err)
-
-      local res, request_err = httpc:request({ path = "/foo" })
-      assert.equal(nil, request_err)
-      assert.equal(200, res.status)
-
-      local body, body_err = res:read_body()
-      assert.equal(nil, body_err)
-      assert.equal("foo", body)
-
-      error_log = server.nginx_error_log_tail:read()
-      assert.Not.matches("issuing new certificate for", error_log, nil, true)
-    end
-
-    error_log = server.read_error_log()
-    assert.Not.matches("[warn]", error_log, nil, true)
-    assert.Not.matches("[error]", error_log, nil, true)
-    assert.Not.matches("[alert]", error_log, nil, true)
-    assert.Not.matches("[emerg]", error_log, nil, true)
+    assert_issue_and_renew([[
+      options["storage_adapter"] = "resty.auto-ssl.storage_adapters.redis"
+      options["redis"] = {
+        port = 9999,
+        prefix = "key-prefix",
+      }
+      options["renew_check_interval"] = 1
+    ]], "key-prefix")
   end)
 
   it("allows storage in a separate redis database number", function()

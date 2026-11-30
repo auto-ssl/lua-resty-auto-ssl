@@ -76,6 +76,21 @@ describe("parse_openssl_time", function()
     assert.equal("invalid day in openssl time string: Feb 29 00:00:00 2021 GMT", err)
   end)
 
+  it("handles the century rules for February 29", function()
+    -- 1900 and 2100 are divisible by 100 but not 400, 2000 is divisible by 400.
+    local timestamp, err = parse_openssl_time("Feb 29 00:00:00 1900 GMT")
+    assert.Nil(timestamp)
+    assert.equal("invalid day in openssl time string: Feb 29 00:00:00 1900 GMT", err)
+
+    timestamp, err = parse_openssl_time("Feb 29 00:00:00 2100 GMT")
+    assert.Nil(timestamp)
+    assert.equal("invalid day in openssl time string: Feb 29 00:00:00 2100 GMT", err)
+
+    timestamp, err = parse_openssl_time("Feb 29 00:00:00 2000 GMT")
+    assert.Nil(err)
+    assert.is_number(timestamp)
+  end)
+
   it("returns error for out-of-range times", function()
     local timestamp, err = parse_openssl_time("Jan 1 25:00:00 2020 GMT")
     assert.Nil(timestamp)
@@ -110,6 +125,9 @@ describe("parse_openssl_time", function()
       min = 0,
       sec = 0,
     })
+    if local_time == 2097705600 then
+      return pending("no zoneinfo for Pacific/Honolulu on this system")
+    end
     assert.equal(2097741600, local_time)
     local timestamp, err = parse_openssl_time("Jun 22 00:00:00 2036 GMT")
     assert.Nil(err)

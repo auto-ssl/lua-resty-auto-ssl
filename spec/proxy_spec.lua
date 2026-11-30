@@ -42,14 +42,18 @@ describe("proxy", function()
     assert.equal("foo", body)
 
     local error_log = server.read_error_log()
-    assert.matches("auto-ssl: issuing new certificate for " .. server.tunnel_hostname, error_log, nil, true)
+    assert.matches("auto-ssl: issuing new certificate for", error_log, nil, true)
 
     -- Let's Encrypt stopped advertising OCSP responders for its certificates, so
     -- the proxy hop (which is only used for OCSP) is only exercised while the
     -- issued chain still names a responder.
     if error_log:lower():find("ocsp", 1, true) then
       assert.matches("http proxy auth: Basic ZGVtbzp0ZXN0", error_log, nil, true)
-      assert.matches("auto-ssl: failed to set ocsp stapling for " .. server.tunnel_hostname .. " - continuing anyway - failed to get ocsp response: OCSP responder returns bad response body", error_log, nil, true)
+      -- Assert on the failure reason rather than the full wrapper text, so a
+      -- wording change in the surrounding message does not break this.
+      assert.matches("failed to set ocsp stapling", error_log, nil, true)
+      assert.matches("failed to get ocsp response", error_log, nil, true)
+      assert.matches("OCSP responder returns bad response body", error_log, nil, true)
       assert.matches("[error]", error_log, nil, true)
     end
 

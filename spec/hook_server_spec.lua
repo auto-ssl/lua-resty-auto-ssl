@@ -1,3 +1,5 @@
+local cjson = require "cjson.safe"
+local file = require "pl.file"
 local http = require "spec.support.http"
 local resty_random = require "resty.random"
 local server = require "spec.support.server"
@@ -225,6 +227,101 @@ describe("hook server", function()
     local error_log = server.read_error_log()
     assert.Not.matches("[warn]", error_log, nil, true)
     assert.Not.matches("[error]", error_log, nil, true)
+    assert.Not.matches("[alert]", error_log, nil, true)
+    assert.Not.matches("[emerg]", error_log, nil, true)
+  end)
+
+  it("successful clean-challenge removes a deployed challenge", function()
+    server.start()
+
+    local httpc = http.new()
+    local _, deploy_err = httpc:request_uri("http://127.0.0.1:8999/deploy-challenge", {
+      method = "POST",
+      body = "domain=example.com&token_filename=foo&token_value=bar",
+      headers = {
+        ["X-Hook-Secret"] = get_hook_secret(),
+        ["Content-Type"] = "application/x-www-form-urlencoded",
+      },
+    })
+    assert.equal(nil, deploy_err)
+
+    local res, err = httpc:request_uri("http://127.0.0.1:8999/clean-challenge", {
+      method = "POST",
+      body = "domain=example.com&token_filename=foo",
+      headers = {
+        ["X-Hook-Secret"] = get_hook_secret(),
+        ["Content-Type"] = "application/x-www-form-urlencoded",
+      },
+    })
+    assert.equal(nil, err)
+    assert.equal(200, res.status)
+    assert.equal("", res.body)
+
+    local challenge_res, challenge_err = httpc:request_uri("http://127.0.0.1:9080/.well-known/acme-challenge/foo", {
+      headers = {
+        ["Host"] = "example.com",
+      },
+    })
+    assert.equal(nil, challenge_err)
+    assert.equal(404, challenge_res.status)
+
+    local error_log = server.read_error_log()
+    assert.Not.matches("[warn]", error_log, nil, true)
+    assert.Not.matches("[alert]", error_log, nil, true)
+    assert.Not.matches("[emerg]", error_log, nil, true)
+  end)
+
+  it("rejects clean-challenge without a token filename", function()
+    server.start()
+
+    local httpc = http.new()
+    local res, err = httpc:request_uri("http://127.0.0.1:8999/clean-challenge", {
+      method = "POST",
+      body = "domain=example.com",
+      headers = {
+        ["X-Hook-Secret"] = get_hook_secret(),
+        ["Content-Type"] = "application/x-www-form-urlencoded",
+      },
+    })
+    assert.equal(nil, err)
+    assert.equal(500, res.status)
+
+    local error_log = server.read_error_log()
+    assert.matches("assertion failed!", error_log, nil, true)
+  end)
+
+  it("successful deploy-cert stores the certificate", function()
+    server.start()
+
+    local fullchain = assert(file.read("spec/certs/example_fallback.crt"))
+    local privkey = assert(file.read("spec/certs/example_fallback.key"))
+
+    local httpc = http.new()
+    local res, err = httpc:request_uri("http://127.0.0.1:8999/deploy-cert", {
+      method = "POST",
+      body = table.concat({
+        "domain=deployed.example",
+        "fullchain=" .. ngx.escape_uri(fullchain),
+        "privkey=" .. ngx.escape_uri(privkey),
+        "cert=" .. ngx.escape_uri(fullchain),
+        "expiry=" .. ngx.escape_uri("Jan  1 00:00:00 2030 GMT"),
+      }, "&"),
+      headers = {
+        ["X-Hook-Secret"] = get_hook_secret(),
+        ["Content-Type"] = "application/x-www-form-urlencoded",
+      },
+    })
+    assert.equal(nil, err)
+    assert.equal(200, res.status)
+
+    local stored = assert(file.read(server.current_test_dir .. "/auto-ssl/storage/file/" .. ngx.escape_uri("deployed.example:latest")))
+    local data, json_err = cjson.decode(stored)
+    assert.equal(nil, json_err)
+    assert.equal(fullchain, data["fullchain_pem"])
+    assert.equal(1893456000, data["expiry"])
+
+    local error_log = server.read_error_log()
+    assert.Not.matches("[warn]", error_log, nil, true)
     assert.Not.matches("[alert]", error_log, nil, true)
     assert.Not.matches("[emerg]", error_log, nil, true)
   end)

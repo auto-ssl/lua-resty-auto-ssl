@@ -268,6 +268,36 @@ describe("expiry", function()
     assert.Not.matches("[emerg]", error_log, nil, true)
   end)
 
+  it("renews a certificate that is inside the renewal window", function()
+    server.start({
+      auto_ssl_pre_new = [[
+        options["renew_check_interval"] = 1
+      ]],
+    })
+
+    -- One day inside the window: the window check must let this through, so
+    -- the run either goes on to attempt the renewal or is stopped by
+    -- allow_domain -- but never by the window.
+    local domain = "expiring.example"
+    local renewal = require "resty.auto-ssl.jobs.renewal"
+    local handle = assert(io.open(server.current_test_dir .. "/auto-ssl/storage/file/" .. ngx.escape_uri(domain .. ":latest"), "w"))
+    local seeded, seed_err = cjson.encode({
+      fullchain_pem = "fullchain",
+      privkey_pem = "privkey",
+      expiry = ngx.now() + renewal.renew_window - 24 * 60 * 60,
+    })
+    assert.is_string(seeded, seed_err)
+    handle:write(seeded)
+    handle:close()
+
+    ngx.sleep(4)
+
+    local error_log = server.nginx_error_log_tail:read()
+    assert.matches("auto-ssl: checking certificate renewals for " .. domain, error_log, nil, true)
+    assert.Not.matches("expiry date is more than 30 days out, skipping renewal: " .. domain, error_log, nil, true)
+    assert.is_truthy(error_log:find("issuing renewal certificate", 1, true) or error_log:find("domain not allowed, not renewing: " .. domain, 1, true))
+  end)
+
   it("removes cert on renewal if expiration has expired and allow_domain is false", function()
     server.start({
       auto_ssl_pre_new = [[

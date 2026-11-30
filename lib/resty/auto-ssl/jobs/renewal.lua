@@ -7,6 +7,10 @@ local ssl_provider = require "resty.auto-ssl.ssl_providers.lets_encrypt"
 
 local _M = {}
 
+-- Certificates are renewed once they are closer to expiry than this window.
+local renew_window = 30 * 24 * 60 * 60
+_M.renew_window = renew_window
+
 -- Based on lua-rest-upstream-healthcheck's lock:
 -- https://github.com/openresty/lua-resty-upstream-healthcheck/blob/v0.03/lib/resty/upstream/healthcheck.lua#L423-L440
 --
@@ -137,7 +141,7 @@ local function renew_check_cert(auto_ssl_instance, storage, domain)
   -- If expiry date is known, attempt renewal if it's within 30 days.
   if cert["expiry"] then
     local now = ngx.now()
-    if now + (30 * 24 * 60 * 60) < cert["expiry"] then
+    if now + renew_window < cert["expiry"] then
       ngx.log(ngx.NOTICE, "auto-ssl: expiry date is more than 30 days out, skipping renewal: ", domain)
       renew_check_cert_unlock(domain, storage, local_lock, distributed_lock_value)
       return
@@ -195,6 +199,7 @@ local function renew_check_cert(auto_ssl_instance, storage, domain)
   ssl_certificate.invalidate_der_cache(domain)
 
   renew_check_cert_unlock(domain, storage, local_lock, distributed_lock_value)
+  return true
 end
 
 local function renew_all_domains(auto_ssl_instance)
@@ -275,5 +280,8 @@ function _M.spawn(auto_ssl_instance)
     return
   end
 end
+
+-- Exposed for the specs: the timer path is only reachable from a timer.
+_M.renew_check_cert = renew_check_cert
 
 return _M
