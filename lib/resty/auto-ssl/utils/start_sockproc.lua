@@ -2,8 +2,8 @@ local auto_ssl = require "resty.auto-ssl"
 local lock = require "resty.lock"
 local shell_blocking = require "shell-games"
 
-local function start()
-  local _, set_false_err = ngx.shared.auto_ssl_settings:safe_set("sockproc_started", false)
+local function start(settings)
+  local _, set_false_err = settings:safe_set("sockproc_started", false)
   if set_false_err then
     ngx.log(ngx.ERR, "auto-ssl: failed to set shdict for sockproc_started: ", set_false_err)
   end
@@ -14,7 +14,7 @@ local function start()
   if run_err then
     ngx.log(ngx.ERR, "auto-ssl: failed to start sockproc: ", run_err)
   else
-    local _, set_err = ngx.shared.auto_ssl_settings:safe_set("sockproc_started", true)
+    local _, set_err = settings:safe_set("sockproc_started", true)
     if set_err then
       ngx.log(ngx.ERR, "auto-ssl: failed to set shdict for sockproc_started: ", set_err)
     end
@@ -22,7 +22,13 @@ local function start()
 end
 
 return function(force)
-  if ngx.shared.auto_ssl_settings:get("sockproc_started") and not force then
+  local settings = ngx.shared.auto_ssl_settings
+  if not settings then
+    -- init_master already logged the actionable config error.
+    return
+  end
+
+  if settings:get("sockproc_started") and not force then
     return
   end
 
@@ -38,7 +44,7 @@ return function(force)
     return
   end
 
-  local ok, err = pcall(start)
+  local ok, err = pcall(start, settings)
   if not ok then
     ngx.log(ngx.ERR, "auto-ssl: failed to run start_sockproc: ", err)
   end

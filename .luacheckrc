@@ -1,3 +1,5 @@
+std = "ngx_lua+busted"
+
 globals = {
   "ngx",
 }

@@ -10,8 +10,12 @@ local function get_sockproc_file_descriptors(as_user, expect_no_results)
   end
   assert.equal(nil, shell_err)
 
+  -- Collect the fd/name pairs. Entries describing the sockproc binary itself
+  -- (and the qemu/rosetta loader when the image runs under emulation) are not
+  -- inherited descriptors, so they must not make the assertion arch-dependent.
   local lines = {}
   local index = 1
+  local fd
   for line in string.gmatch(result["output"], "[^\n]+") do
     if index > 1 then
       local _, err
@@ -21,7 +25,15 @@ local function get_sockproc_file_descriptors(as_user, expect_no_results)
       line, _, err = ngx.re.sub(line, "^n/.*logs/error.log$", "n/dev/null")
       assert.equal(nil, err)
 
-      table.insert(lines, line)
+      local fd_match = ngx.re.match(line, "^f(\\d+)$", "jo")
+      if fd_match then
+        fd = fd_match[1]
+      elseif fd and not line:match("^n/.*/sockproc$") and line ~= "n/run/rosetta/rosetta" then
+        -- Renumber so the expectations do not depend on which descriptors the
+        -- loader happens to have open before sockproc starts.
+        table.insert(lines, "f" .. (#lines / 2))
+        table.insert(lines, line)
+      end
     end
 
     index = index + 1
