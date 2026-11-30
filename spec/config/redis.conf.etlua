@@ -1,4 +1,6 @@
 port 9999
+unixsocket <%- redis_test_dir %>/redis.sock
+unixsocketperm 700
 dir <%- redis_test_dir %>
 loglevel verbose
 logfile <%- redis_test_dir %>/redis.log

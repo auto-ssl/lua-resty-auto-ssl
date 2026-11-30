@@ -6,7 +6,11 @@ local parse_openssl_time = require "resty.auto-ssl.utils.parse_openssl_time"
 -- that can be shared across multiple servers, so this can work in a
 -- multi-server, load-balanced environment).
 return function(auto_ssl_instance)
-  if ngx.var.http_x_hook_secret ~= ngx.shared.auto_ssl_settings:get("hook_server:secret") then
+  -- Fail closed: without a readable secret nothing can authenticate, so a
+  -- missing dict must not turn into "every secret matches".
+  local settings = ngx.shared.auto_ssl_settings
+  local secret = settings and settings:get("hook_server:secret")
+  if not secret or ngx.var.http_x_hook_secret ~= secret then
     ngx.log(ngx.ERR, "auto-ssl: unauthorized access to hook server (hook secret did not match)")
     return ngx.exit(ngx.HTTP_UNAUTHORIZED)
   end
@@ -18,7 +22,7 @@ return function(auto_ssl_instance)
     return ngx.exit(ngx.HTTP_INTERNAL_SERVER_ERROR)
   end
 
-  local path = ngx.var.request_uri
+  local path = ngx.var.uri
   local storage = auto_ssl_instance.storage
   if path == "/deploy-challenge" then
     assert(params["domain"])
@@ -42,6 +46,7 @@ return function(auto_ssl_instance)
     assert(params["fullchain"])
     assert(params["privkey"])
     assert(params["expiry"])
+    assert(params["cert"])
 
     local expiry, parse_err = parse_openssl_time(params["expiry"])
     if parse_err then

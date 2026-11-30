@@ -28,7 +28,7 @@ cd / || (echo "WARNING: start_sockproc could not set current directory to /" 1>&
 file_descriptors_cleared="false"
 if [ -d /proc ]; then
   current_pid=$BASHPID
-  file_descriptors=$(find /proc/"$current_pid"/fd -type l)
+  file_descriptors=$(find /proc/"$current_pid"/fd -type l 2>/dev/null) || file_descriptors=""
   for fd_path in $file_descriptors; do
     # Extract just the fd number from the end of the path.
     fd=${fd_path##*/}
@@ -51,12 +51,19 @@ fi
 # When nginx shuts down, the sockproc daemon continues to run. So when nginx
 # subsequently starts again, we'll also make sure we restart sockproc.
 if [ -e "$pid_file" ]; then
-  PID=$(cat "$pid_file")
-  kill "$PID" || true
+  PID=$(cat "$pid_file" 2>/dev/null) || PID=""
+  if [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null; then
+    kill "$PID" || true
+    # Give it a moment to release the socket before we remove it below.
+    for _ in $(seq 1 50); do
+      kill -0 "$PID" 2>/dev/null || break
+      sleep 0.1
+    done
+  fi
 fi
 
 # Just make sure the socket file is cleaned up.
-rm -f "$sock_file" || true
+rm -f "$sock_file" || echo "Warning: could not remove stale socket $sock_file" >&2
 
 # Start the sockproc daemon.
 bin_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

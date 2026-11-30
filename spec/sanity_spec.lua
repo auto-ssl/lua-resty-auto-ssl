@@ -1,5 +1,6 @@
 local cjson = require "cjson.safe"
 local dir = require "pl.dir"
+local file = require "pl.file"
 local http = require "resty.http"
 local pl_utils = require "pl.utils"
 local server = require "spec.support.server"
@@ -17,7 +18,7 @@ describe("sanity", function()
       local _, connect_err = httpc:connect("127.0.0.1", 9443)
       assert.equal(nil, connect_err)
 
-      local _, ssl_err = httpc:ssl_handshake(nil, server.ngrok_hostname, true)
+      local _, ssl_err = httpc:ssl_handshake(nil, server.tunnel_hostname, true)
       assert.equal(nil, ssl_err)
 
       local res, request_err = httpc:request({ path = "/foo" })
@@ -37,7 +38,7 @@ describe("sanity", function()
       local _, connect_err = httpc:connect("127.0.0.1", 9443)
       assert.equal(nil, connect_err)
 
-      local _, ssl_err = httpc:ssl_handshake(nil, server.ngrok_hostname, true)
+      local _, ssl_err = httpc:ssl_handshake(nil, server.tunnel_hostname, true)
       assert.equal(nil, ssl_err)
 
       local res, request_err = httpc:request({ path = "/foo" })
@@ -67,7 +68,7 @@ describe("sanity", function()
     assert.equal(nil, connect_err)
 
     local _, ssl_err = httpc:ssl_handshake(nil, nil, true)
-    assert.equal("18: self signed certificate", ssl_err)
+    assert.matches("^18: self[- ]signed certificate$", ssl_err)
 
     local error_log = server.read_error_log()
     assert.matches("auto-ssl: could not determine domain for request (SNI not supported?) - using fallback - ", error_log, nil, true)
@@ -87,11 +88,11 @@ describe("sanity", function()
     local _, connect_err = httpc:connect("127.0.0.1", 9443)
     assert.equal(nil, connect_err)
 
-    local _, ssl_err = httpc:ssl_handshake(nil, server.ngrok_hostname, true)
-    assert.equal("18: self signed certificate", ssl_err)
+    local _, ssl_err = httpc:ssl_handshake(nil, server.tunnel_hostname, true)
+    assert.matches("^18: self[- ]signed certificate$", ssl_err)
 
     local error_log = server.read_error_log()
-    assert.matches("auto-ssl: domain not allowed - using fallback - " .. server.ngrok_hostname, error_log, nil, true)
+    assert.matches("auto-ssl: domain not allowed - using fallback - " .. server.tunnel_hostname, error_log, nil, true)
     assert.Not.matches("[error]", error_log, nil, true)
     assert.Not.matches("[alert]", error_log, nil, true)
     assert.Not.matches("[emerg]", error_log, nil, true)
@@ -115,12 +116,12 @@ describe("sanity", function()
     local _, connect_err = httpc:connect("127.0.0.1", 9443)
     assert.equal(nil, connect_err)
 
-    local _, ssl_err = httpc:ssl_handshake(nil, server.ngrok_hostname, true)
-    assert.equal("18: self signed certificate", ssl_err)
+    local _, ssl_err = httpc:ssl_handshake(nil, server.tunnel_hostname, true)
+    assert.matches("^18: self[- ]signed certificate$", ssl_err)
 
     local error_log = server.read_error_log()
-    assert.matches("allow_domain called: " .. server.ngrok_hostname, error_log, nil, true)
-    assert.matches("auto-ssl: domain not allowed - using fallback - " .. server.ngrok_hostname, error_log, nil, true)
+    assert.matches("allow_domain called: " .. server.tunnel_hostname, error_log, nil, true)
+    assert.matches("auto-ssl: domain not allowed - using fallback - " .. server.tunnel_hostname, error_log, nil, true)
     assert.Not.matches("[error]", error_log, nil, true)
     assert.Not.matches("[alert]", error_log, nil, true)
     assert.Not.matches("[emerg]", error_log, nil, true)
@@ -150,12 +151,12 @@ describe("sanity", function()
     local _, connect_err = httpc:connect("127.0.0.1", 9443)
     assert.equal(nil, connect_err)
 
-    local _, ssl_err = httpc:ssl_handshake(nil, server.ngrok_hostname, true)
-    assert.equal("18: self signed certificate", ssl_err)
+    local _, ssl_err = httpc:ssl_handshake(nil, server.tunnel_hostname, true)
+    assert.matches("^18: self[- ]signed certificate$", ssl_err)
 
     local error_log = server.read_error_log()
-    assert.matches("allow_domain set() called: " .. server.ngrok_hostname, error_log, nil, true)
-    assert.matches("auto-ssl: domain not allowed - using fallback - " .. server.ngrok_hostname, error_log, nil, true)
+    assert.matches("allow_domain set() called: " .. server.tunnel_hostname, error_log, nil, true)
+    assert.matches("auto-ssl: domain not allowed - using fallback - " .. server.tunnel_hostname, error_log, nil, true)
     assert.Not.matches("[error]", error_log, nil, true)
     assert.Not.matches("[alert]", error_log, nil, true)
     assert.Not.matches("[emerg]", error_log, nil, true)
@@ -168,13 +169,13 @@ describe("sanity", function()
     local _, connect_err = httpc:connect("127.0.0.1", 9443)
     assert.equal(nil, connect_err)
 
-    local _, ssl_err = httpc:ssl_handshake(nil, "not-ours-" .. server.ngrok_hostname, true)
-    assert.equal("18: self signed certificate", ssl_err)
+    local _, ssl_err = httpc:ssl_handshake(nil, "not-ours-" .. server.tunnel_hostname, true)
+    assert.matches("^18: self[- ]signed certificate$", ssl_err)
 
     local error_log = server.read_error_log()
-    assert.matches("auto-ssl: issuing new certificate for not-ours-" .. server.ngrok_hostname, error_log, nil, true)
+    assert.matches("auto-ssl: issuing new certificate for not-ours-" .. server.tunnel_hostname, error_log, nil, true)
     assert.matches("auto-ssl: dehydrated failed", error_log, nil, true)
-    assert.matches("auto-ssl: could not get certificate for not-ours-" .. server.ngrok_hostname, error_log, nil, true)
+    assert.matches("auto-ssl: could not get certificate for not-ours-" .. server.tunnel_hostname, error_log, nil, true)
     assert.Not.matches("[alert]", error_log, nil, true)
     assert.Not.matches("[emerg]", error_log, nil, true)
   end)
@@ -187,7 +188,7 @@ describe("sanity", function()
     assert.equal(nil, connect_err)
 
     local _, ssl_err = httpc:ssl_handshake(nil, "unresolvable-sdjfklsdjf.example", true)
-    assert.equal("18: self signed certificate", ssl_err)
+    assert.matches("^18: self[- ]signed certificate$", ssl_err)
 
     local error_log = server.read_error_log()
     assert.matches("auto-ssl: issuing new certificate for unresolvable-sdjfklsdjf.example", error_log, nil, true)
@@ -218,7 +219,7 @@ describe("sanity", function()
     assert.equal(nil, connect_err)
 
     local _, ssl_err = httpc:ssl_handshake(nil, "unresolvable-sdjfklsdjf.example", true)
-    assert.equal("18: self signed certificate", ssl_err)
+    assert.matches("^18: self[- ]signed certificate$", ssl_err)
 
     local error_log = server.read_error_log()
     assert.matches("auto-ssl: issuing new certificate for unresolvable-sdjfklsdjf.example", error_log, nil, true)
@@ -305,7 +306,7 @@ describe("sanity", function()
       assert.equal(nil, connect_err)
 
       local _, ssl_err = httpc:ssl_handshake(nil, nil, true)
-      assert.equal("18: self signed certificate", ssl_err)
+      assert.matches("^18: self[- ]signed certificate$", ssl_err)
 
       local error_log = server.nginx_error_log_tail:read()
       assert.Not.matches("auto-ssl: could not determine domain for request (SNI not supported?) - using fallback - ,", error_log, nil, true)
@@ -322,7 +323,7 @@ describe("sanity", function()
       assert.equal(nil, connect_err)
 
       local _, ssl_err = httpc:ssl_handshake(nil, nil, true)
-      assert.equal("18: self signed certificate", ssl_err)
+      assert.matches("^18: self[- ]signed certificate$", ssl_err)
 
       local error_log = server.nginx_error_log_tail:read()
       assert.Not.matches("auto-ssl: could not determine domain for request (SNI not supported?) - using fallback - ,", error_log, nil, true)
@@ -339,7 +340,7 @@ describe("sanity", function()
       assert.equal(nil, connect_err)
 
       local _, ssl_err = httpc:ssl_handshake(nil, nil, true)
-      assert.equal("18: self signed certificate", ssl_err)
+      assert.matches("^18: self[- ]signed certificate$", ssl_err)
 
       local error_log = server.nginx_error_log_tail:read()
       assert.matches("auto-ssl: could not determine domain for request (SNI not supported?) - using fallback - ,", error_log, nil, true)
@@ -355,7 +356,7 @@ describe("sanity", function()
       assert.equal(nil, connect_err)
 
       local _, ssl_err = httpc:ssl_handshake(nil, nil, true)
-      assert.equal("18: self signed certificate", ssl_err)
+      assert.matches("^18: self[- ]signed certificate$", ssl_err)
 
       local error_log = server.nginx_error_log_tail:read()
       assert.Not.matches("auto-ssl: could not determine domain for request (SNI not supported?) - using fallback - ,", error_log, nil, true)
@@ -388,7 +389,7 @@ describe("sanity", function()
     local _, connect_err = httpc:connect("127.0.0.1", 9443)
     assert.equal(nil, connect_err)
 
-    local _, ssl_err = httpc:ssl_handshake(nil, server.ngrok_hostname, true)
+    local _, ssl_err = httpc:ssl_handshake(nil, server.tunnel_hostname, true)
     assert.equal(nil, ssl_err)
 
     local res, request_err = httpc:request({ path = "/foo" })
@@ -429,7 +430,7 @@ describe("sanity", function()
 
     -- Create a directory where the storage file would normally belong so
     -- that attempt to write this cert to storage will temporarily fail.
-    assert(dir.makepath(server.current_test_dir .. "/auto-ssl/storage/file/" .. ngx.escape_uri(server.ngrok_hostname .. ":latest")))
+    assert(dir.makepath(server.current_test_dir .. "/auto-ssl/storage/file/" .. ngx.escape_uri(server.tunnel_hostname .. ":latest")))
 
     local ls_before_result, ls_before_err = shell_blocking.capture_combined({ "ls", "-1", server.current_test_dir .. "/auto-ssl/letsencrypt" })
     assert.equal(nil, ls_before_err)
@@ -450,12 +451,12 @@ describe("sanity", function()
       local _, connect_err = httpc:connect("127.0.0.1", 9443)
       assert.equal(nil, connect_err)
 
-      local _, ssl_err = httpc:ssl_handshake(nil, server.ngrok_hostname, true)
-      assert.equal("18: self signed certificate", ssl_err)
+      local _, ssl_err = httpc:ssl_handshake(nil, server.tunnel_hostname, true)
+      assert.matches("^18: self[- ]signed certificate$", ssl_err)
 
       local error_log = server.nginx_error_log_tail:read()
       assert.matches("auto-ssl: issuing new certificate for", error_log, nil, true)
-      assert.matches("auto-ssl: failed to open file for writing:", error_log, nil, true)
+      assert.matches("auto-ssl: failed to rename file into place:", error_log, nil, true)
       assert.matches("auto-ssl: failed to set cert", error_log, nil, true)
       assert.matches("auto-ssl: dehydrated failed", error_log, nil, true)
       assert.matches("auto-ssl: issuing new certificate failed", error_log, nil, true)
@@ -477,13 +478,13 @@ describe("sanity", function()
     assert.equal(nil, ls_certs_err)
     assert.same({}, pl_utils.split(ls_certs_result["output"]))
 
-    assert(dir.rmtree(server.current_test_dir .. "/auto-ssl/storage/file/" .. ngx.escape_uri(server.ngrok_hostname .. ":latest")))
+    assert(dir.rmtree(server.current_test_dir .. "/auto-ssl/storage/file/" .. ngx.escape_uri(server.tunnel_hostname .. ":latest")))
 
     do
       local _, connect_err = httpc:connect("127.0.0.1", 9443)
       assert.equal(nil, connect_err)
 
-      local _, ssl_err = httpc:ssl_handshake(nil, server.ngrok_hostname, true)
+      local _, ssl_err = httpc:ssl_handshake(nil, server.tunnel_hostname, true)
       assert.equal(nil, ssl_err)
 
       local res, request_err = httpc:request({ path = "/foo" })
@@ -530,7 +531,7 @@ describe("sanity", function()
     local _, connect_err = httpc:connect("127.0.0.1", 9443)
     assert.equal(nil, connect_err)
 
-    local _, ssl_err = httpc:ssl_handshake(nil, server.ngrok_hostname, true)
+    local _, ssl_err = httpc:ssl_handshake(nil, server.tunnel_hostname, true)
     assert.equal(nil, ssl_err)
 
     local res, request_err = httpc:request({ path = "/foo" })
@@ -542,7 +543,7 @@ describe("sanity", function()
     assert.equal("foo", body)
 
     local error_log = server.nginx_error_log_tail:read()
-    assert.matches("auto-ssl: issuing new certificate for " .. server.ngrok_hostname, error_log, nil, true)
+    assert.matches("auto-ssl: issuing new certificate for " .. server.tunnel_hostname, error_log, nil, true)
     assert.matches("custom hook_server_port=9888", error_log, nil, true)
   end)
 
@@ -576,5 +577,258 @@ describe("sanity", function()
     assert.equal(false, data["ok"])
     assert.string(data["inspect"])
     assert.matches("not found", data["inspect"], nil, true)
+  end)
+
+  it("keeps the fallback certificate when setting the certificate fails", function()
+    -- Restoring the fallback needs the request's SSL*, which only exists in
+    -- lua-nginx-module 0.10.10+ (OpenResty 1.15.8.1+).
+    if not require("ngx.ssl").get_req_ssl_pointer then
+      return pending("OpenResty too old to read the fallback certificate back")
+    end
+
+    server.start({
+      auto_ssl_pre_new = [[
+        local ssl = require "ngx.ssl"
+        ssl.set_der_cert = function() return nil, "simulated failure" end
+      ]],
+    })
+
+    local httpc = http.new()
+    local _, connect_err = httpc:connect("127.0.0.1", 9443)
+    assert.equal(nil, connect_err)
+
+    local _, ssl_err = httpc:ssl_handshake(nil, server.tunnel_hostname, true)
+    assert.matches("^18: self[- ]signed certificate$", ssl_err)
+
+    local error_log = server.nginx_error_log_tail:read()
+    assert.matches("auto-ssl: failed to set certificate for " .. server.tunnel_hostname .. " - using fallback - failed to set certificate - simulated failure", error_log, nil, true)
+  end)
+
+  it("caches the OCSP response per certificate instead of per domain", function()
+    server.start({
+      auto_ssl_http_server_config = [[
+        location /ocsp-cache {
+          content_by_lua_block {
+            local cjson = require "cjson.safe"
+            local domain = ngx.var.arg_domain
+            local keys = {}
+            for _, key in ipairs(ngx.shared.auto_ssl:get_keys(0)) do
+              if string.find(key, "^domain:ocsp:", 1) then
+                table.insert(keys, key)
+              end
+            end
+            ngx.print(cjson.encode({
+              legacy_key_used = ngx.shared.auto_ssl:get("domain:ocsp:" .. domain) ~= nil,
+              keys = keys,
+            }))
+          }
+        }
+      ]],
+    })
+
+    local httpc = http.new()
+    local _, connect_err = httpc:connect("127.0.0.1", 9443)
+    assert.equal(nil, connect_err)
+
+    local _, ssl_err = httpc:ssl_handshake(nil, server.tunnel_hostname, true)
+    assert.equal(nil, ssl_err)
+
+    local res, request_err = httpc:request_uri("http://127.0.0.1:9080/ocsp-cache?domain=" .. server.tunnel_hostname)
+    assert.equal(nil, request_err)
+    assert.equal(200, res.status)
+
+    local data, json_err = cjson.decode(res.body)
+    assert.equal(nil, json_err)
+    assert.is_false(data["legacy_key_used"])
+    assert.equal(1, #data["keys"])
+    -- sha1 of the certificate chain, lower-case hex.
+    assert.matches("^domain:ocsp:%x+$", data["keys"][1])
+  end)
+
+  describe("startup", function()
+    it("seeds math.random when no random data is available", function()
+      local resty_random = require "resty.random"
+      local original_bytes = resty_random.bytes
+      resty_random.bytes = function() return nil end
+
+      package.loaded["resty.auto-ssl.utils.random_seed"] = nil
+      local ok, err = pcall(require, "resty.auto-ssl.utils.random_seed")
+
+      resty_random.bytes = original_bytes
+      package.loaded["resty.auto-ssl.utils.random_seed"] = nil
+
+      assert.is_true(ok, tostring(err))
+    end)
+
+    it("does not write the defaults into the options table it is given", function()
+      local auto_ssl = require "resty.auto-ssl"
+      local options = {}
+
+      local first = auto_ssl.new(options)
+      local keys = {}
+      for key in pairs(options) do
+        keys[#keys + 1] = key
+      end
+      assert.same({}, keys)
+      assert.equal("/etc/resty-auto-ssl", first:get("dir"))
+
+      -- The same (still empty) table has to remain usable for a second
+      -- instance, with the defaults applied again.
+      local second = auto_ssl.new(options)
+      assert.equal(86400, second:get("renew_check_interval"))
+    end)
+
+    it("quotes the values written to the dehydrated config", function()
+      server.start({
+        auto_ssl_pre_new = [[
+          options["ca"] = "/tmp/some dir with spaces/ca.pem"
+        ]],
+      })
+
+      local config = assert(file.read(server.current_test_dir .. "/auto-ssl/letsencrypt/config"))
+      -- Plain find: Lua's `^`/`$` anchors do not span lines and the file ends
+      -- with a newline.
+      assert.is_truthy(config:find("\nCA='/tmp/some dir with spaces/ca.pem'\n", 1, true))
+      assert.is_truthy(config:find("\nCONFIG_D='", 1, true))
+    end)
+
+    it("logs a storage error instead of treating it as a missing certificate", function()
+      server.start()
+      local has_certificate = require "resty.auto-ssl.utils.has_certificate"
+
+      local instance = {
+        storage = {
+          get_cert = function() return nil, "storage connection refused" end,
+        },
+      }
+
+      local original_log = ngx.log
+      local lines = {}
+      ngx.log = function(_, ...)
+        local parts = {}
+        for i = 1, select("#", ...) do
+          parts[i] = tostring((select(i, ...)))
+        end
+        lines[#lines + 1] = table.concat(parts)
+      end
+
+      local found = has_certificate(instance, "storage-error.example")
+      ngx.log = original_log
+
+      assert.is_false(found)
+      assert.matches("auto-ssl: failed to check certificate storage for storage-error.example: storage connection refused", table.concat(lines, "\n"), nil, true)
+    end)
+
+    it("logs a clear error when there is no storage adapter", function()
+      server.start()
+      local init_worker = require "resty.auto-ssl.init_worker"
+
+      local instance = {
+        storage = {},
+        get = function(_, key)
+          if key == "dir" then
+            return server.current_test_dir .. "/auto-ssl"
+          elseif key == "renew_check_interval" then
+            return 3600
+          end
+        end,
+      }
+
+      -- init_worker runs in this worker, so its log lines go to the runner's
+      -- error log, not the test server's; capture them off ngx.log instead.
+      local original_log = ngx.log
+      local lines = {}
+      ngx.log = function(_, ...)
+        local parts = {}
+        for i = 1, select("#", ...) do
+          parts[i] = tostring((select(i, ...)))
+        end
+        lines[#lines + 1] = table.concat(parts)
+      end
+
+      local ok, err = pcall(init_worker, instance)
+      ngx.log = original_log
+
+      assert.is_true(ok, err)
+      assert.matches("auto-ssl: no usable storage adapter", table.concat(lines, "\n"), nil, true)
+    end)
+  end)
+
+  describe("lets_encrypt provider", function()
+    local lets_encrypt = require "resty.auto-ssl.ssl_providers.lets_encrypt"
+
+    it("rejects an empty domain before dehydrated and cleanup can wipe the certs directory", function()
+      -- Cleaning up for an empty domain resolves the path to
+      -- <dir>/letsencrypt/certs/ and removes every certificate stored there.
+      local tmp = "spec/tmp/lets_encrypt_provider"
+      assert(dir.makepath(tmp))
+      dir.rmtree(tmp)
+      local certs = tmp .. "/letsencrypt/certs"
+      assert(dir.makepath(certs))
+      local marker = certs .. "/marker"
+      local handle = assert(io.open(marker, "w"))
+      handle:close()
+
+      ngx.shared.auto_ssl_settings:set("hook_server:secret", "secret")
+
+      local instance = {
+        lua_root = "build",
+        get = function(_, key)
+          if key == "dir" then
+            return tmp
+          elseif key == "hook_server_port" then
+            return 9080
+          end
+        end,
+        storage = { get_cert = function() return nil end },
+      }
+
+      local cert, issue_err = lets_encrypt.issue_cert(instance, "")
+      assert.equal(nil, cert)
+      assert.matches("invalid domain", issue_err, nil, true)
+
+      local reopened = io.open(marker)
+      assert.is_truthy(reopened)
+      reopened:close()
+    end)
+
+    it("reports a missing dir from cleanup", function()
+      local instance = { get = function() return nil end }
+
+      local ran, ok, cleanup_err = pcall(lets_encrypt.cleanup, instance, "example.com")
+      assert.is_true(ran, tostring(ok))
+      assert.equal(nil, ok)
+      assert.matches("dir must be a string", cleanup_err, nil, true)
+    end)
+  end)
+
+  describe("lua_root", function()
+    it("fails with a readable error when the module cannot be located", function()
+      local searchpath = package.searchpath
+      package.loaded["resty.auto-ssl"] = nil
+
+      package.searchpath = function() return nil end
+      local ok, err = pcall(require, "resty.auto-ssl")
+
+      package.searchpath = searchpath
+      package.loaded["resty.auto-ssl"] = nil
+
+      assert.is_false(ok)
+      assert.is_truthy(err:find("unable to locate resty.auto-ssl on package.path", 1, true), err)
+    end)
+
+    it("fails with a readable error when the module path has the wrong layout", function()
+      local searchpath = package.searchpath
+      package.loaded["resty.auto-ssl"] = nil
+
+      package.searchpath = function() return "resty/auto-ssl.lua" end
+      local ok, err = pcall(require, "resty.auto-ssl")
+
+      package.searchpath = searchpath
+      package.loaded["resty.auto-ssl"] = nil
+
+      assert.is_false(ok)
+      assert.is_truthy(err:find("unable to determine lua_root of resty.auto-ssl from resty/auto-ssl.lua", 1, true), err)
+    end)
   end)
 end)
