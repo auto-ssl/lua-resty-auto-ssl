@@ -1,4 +1,7 @@
 version: "3"
+
+# The build_cache volumes shadow ./build inside the containers; run
+# `docker-compose down -v` after switching branches so stale objects are dropped.
 services:
   app:
     build:
@@ -9,15 +12,17 @@ services:
       - build_cache:/app/build
     sysctls:
       net.core.somaxconn: 1024
-  centos:
+    init: true
+  rocky:
     build:
       context: .
       dockerfile: Dockerfile-test
     volumes:
       - .:/app
-      - centos_build_cache:/app/build
+      - rocky_build_cache:/app/build
     sysctls:
       net.core.somaxconn: 1024
+    init: true
   alpine:
     build:
       context: .
@@ -27,6 +32,7 @@ services:
       - alpine_build_cache:/app/build
     sysctls:
       net.core.somaxconn: 1024
+    init: true
   ubuntu:
     build:
       context: .
@@ -36,6 +42,7 @@ services:
       - ubuntu_build_cache:/app/build
     sysctls:
       net.core.somaxconn: 1024
+    init: true
   openresty1.13:
     build:
       context: .
@@ -45,6 +52,7 @@ services:
       - openresty1.13_build_cache:/app/build
     sysctls:
       net.core.somaxconn: 1024
+    init: true
   lua51:
     build:
       context: .
@@ -54,9 +62,10 @@ services:
       - lua51_build_cache:/app/build
     sysctls:
       net.core.somaxconn: 1024
+    init: true
 volumes:
   build_cache:
-  centos_build_cache:
+  rocky_build_cache:
   alpine_build_cache:
   ubuntu_build_cache:
   openresty1.13_build_cache:
