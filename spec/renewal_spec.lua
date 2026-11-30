@@ -130,4 +130,41 @@ describe("renewal", function()
       assert.matches("auto-ssl: domain not allowed, not renewing: " .. server.tunnel_hostname, error_log, nil, true)
     end
   end)
+
+  it("keeps renewing other domains when one domain raises", function()
+    server.start({
+      auto_ssl_pre_new = [[
+        options["renew_check_interval"] = 1
+        options["allow_domain"] = function(domain, auto_ssl, ssl_options, renewal)
+          if renewal and domain == "bad.example" then
+            error("boom")
+          end
+          return false
+        end
+      ]],
+    })
+
+    -- Seed three certificates that are up for renewal soon. They are not
+    -- expired, so returning false from allow_domain does not delete them.
+    local storage_dir = server.current_test_dir .. "/auto-ssl/storage/file"
+    for _, domain in ipairs({ "alpha.example", "bad.example", "gamma.example" }) do
+      local handle = assert(io.open(storage_dir .. "/" .. ngx.escape_uri(domain .. ":latest"), "w"))
+      local encoded = assert(cjson.encode({
+        fullchain_pem = "fullchain",
+        privkey_pem = "privkey",
+        expiry = ngx.now() + 3600,
+      }))
+      handle:write(encoded)
+      handle:close()
+    end
+
+    -- Wait for a renewal cycle to run.
+    ngx.sleep(4)
+
+    local error_log = server.nginx_error_log_tail:read()
+    for _, domain in ipairs({ "alpha.example", "bad.example", "gamma.example" }) do
+      assert.matches("auto-ssl: checking certificate renewals for " .. domain, error_log, nil, true)
+    end
+    assert.matches("auto-ssl: renewal error for bad.example", error_log, nil, true)
+  end)
 end)
