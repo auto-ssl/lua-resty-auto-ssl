@@ -2,6 +2,7 @@ local lock = require "resty.lock"
 local parse_openssl_time = require "resty.auto-ssl.utils.parse_openssl_time"
 local shell_blocking = require "shell-games"
 local shuffle_table = require "resty.auto-ssl.utils.shuffle_table"
+local ssl_certificate = require "resty.auto-ssl.ssl_certificate"
 local ssl_provider = require "resty.auto-ssl.ssl_providers.lets_encrypt"
 
 local _M = {}
@@ -90,7 +91,7 @@ local function renew_check_cert(auto_ssl_instance, storage, domain)
     cert = {}
   end
 
-  if not cert["fullchain_pem"] then
+  if not cert["fullchain_pem"] or not cert["privkey_pem"] then
     ngx.log(ngx.ERR, "auto-ssl: attempting to renew certificate for domain without certificates in storage: ", domain)
     renew_check_cert_unlock(domain, storage, local_lock, distributed_lock_value)
     return
@@ -188,6 +189,11 @@ local function renew_check_cert(auto_ssl_instance, storage, domain)
     delete_cert_if_expired(domain, storage, cert)
   end
 
+  -- The DER cache is keyed by domain and would keep serving the previous
+  -- certificate for up to an hour. Drop it whether the attempt worked or not,
+  -- so the next handshake re-reads storage and converts what is there.
+  ssl_certificate.invalidate_der_cache(domain)
+
   renew_check_cert_unlock(domain, storage, local_lock, distributed_lock_value)
 end
 
@@ -205,7 +211,14 @@ local function renew_all_domains(auto_ssl_instance)
     shuffle_table(domains)
 
     for _, domain in ipairs(domains) do
-      renew_check_cert(auto_ssl_instance, storage, domain)
+      -- A single domain must not be able to stall the whole cycle: an error
+      -- raised anywhere in the check would otherwise escape the loop.
+      local ok, err = pcall(renew_check_cert, auto_ssl_instance, storage, domain)
+      if not ok then
+        ngx.log(ngx.ERR, "auto-ssl: renewal error for ", domain, ": ", err)
+      elseif err then
+        ngx.log(ngx.ERR, "auto-ssl: renewal error for ", domain, ": ", err)
+      end
     end
   end
 end
