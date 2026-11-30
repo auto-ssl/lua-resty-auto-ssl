@@ -4,6 +4,17 @@ local ocsp = require "ngx.ocsp"
 local ssl = require "ngx.ssl"
 local ssl_provider = require "resty.auto-ssl.ssl_providers.lets_encrypt"
 
+-- lua-resty-http pulls in lua-resty-openssl, which on load resolves the NIDs of
+-- key types that OpenSSL 1.1.0 doesn't know yet (X25519, ED25519, X448, ED448).
+-- Those failed lookups are left behind on the process-wide OpenSSL error queue.
+-- This module is loaded from within ssl_certificate_by_lua*, and on the next
+-- SSL_do_handshake() nginx picks up that stale error and aborts the handshake,
+-- so drop the queue entries after loading.
+local ffi_ok, ffi = pcall(require, "ffi")
+if ffi_ok then
+  pcall(function() ffi.C.ERR_clear_error() end)
+end
+
 local function convert_to_der_and_cache(domain, cert)
   -- Convert certificate from PEM to DER format.
   local fullchain_der, fullchain_der_err = ssl.cert_pem_to_der(cert["fullchain_pem"])
@@ -57,8 +68,10 @@ end
 
 local function issue_cert(auto_ssl_instance, storage, domain)
   -- Before issuing a cert, create a local lock to ensure multiple workers
-  -- don't simultaneously try to register the same cert.
-  local local_lock, new_local_lock_err = lock:new("auto_ssl", { exptime = 30, timeout = 30 })
+  -- don't simultaneously try to register the same cert. The shell command that
+  -- runs dehydrated may take up to 60s, so the lock has to outlive it
+  -- comfortably (a retry can add another run on top).
+  local local_lock, new_local_lock_err = lock:new("auto_ssl", { exptime = 300, timeout = 65 })
   if new_local_lock_err then
     ngx.log(ngx.ERR, "auto-ssl: failed to create lock: ", new_local_lock_err)
     return
@@ -140,7 +153,7 @@ local function get_cert_der(auto_ssl_instance, domain, ssl_options)
     if cert_der_err then
       ngx.log(ngx.ERR, "auto-ssl: error converting certificate for ", domain, ": ", cert_der_err)
     end
-    
+
     if not cert_der then
       return nil, "empty cert_der received"
     end
@@ -157,7 +170,7 @@ local function get_cert_der(auto_ssl_instance, domain, ssl_options)
       if cert_der_err then
         ngx.log(ngx.ERR, "auto-ssl: error converting certificate for ", domain, ": ", cert_der_err)
       end
-      
+
       if not cert_der then
         return nil, "empty cert_der received"
       end

@@ -13,7 +13,7 @@ http {
   access_log <%- current_test_dir %>/access.log combined;
 
   lua_package_path "/tmp/resty-auto-ssl-server-luarocks/share/lua/5.1/?.lua;/tmp/resty-auto-ssl-server-luarocks/share/lua/5.1/?/init.lua;;";
-  lua_package_cpath "/tmp/resty-auto-ssl-server-luarocks/lib/lua/5.1/?.so;;";
+  lua_package_cpath "/tmp/resty-auto-ssl-server-luarocks/lib64/lua/5.1/?.so;/tmp/resty-auto-ssl-server-luarocks/lib/lua/5.1/?.so;;";
 
   resolver <%- os.getenv("TEST_NGINX_RESOLVER") or "ipv6=off local=on" %>;
   lua_shared_dict auto_ssl 1m;
@@ -42,6 +42,7 @@ http {
 
   init_worker_by_lua_block {
     auto_ssl:init_worker()
+    ngx.log(ngx.NOTICE, "init_worker_by_lua_block done")
   }
 
   ssl_certificate <%- root_dir %>/spec/certs/example_fallback.crt;
@@ -76,7 +77,7 @@ http {
 
     # Return a 403 for all other HTTP requests. This prevents nginx from
     # looking in the "root" dir for files that may not exist. This is to deal
-    # with bots that may automatically crawl the ngrok IP while our server is
+    # with bots that may automatically crawl the tunnel IP while our server is
     # up and running, but we want to prevent nginx from printing "No such file
     # or directory" lines to the error.log file, since that messes without
     # "[error]" log detection logic in the tests.
