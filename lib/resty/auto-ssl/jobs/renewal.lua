@@ -205,7 +205,14 @@ local function renew_all_domains(auto_ssl_instance)
     shuffle_table(domains)
 
     for _, domain in ipairs(domains) do
-      renew_check_cert(auto_ssl_instance, storage, domain)
+      -- A single domain must not be able to stall the whole cycle: an error
+      -- raised anywhere in the check would otherwise escape the loop.
+      local ok, err = pcall(renew_check_cert, auto_ssl_instance, storage, domain)
+      if not ok then
+        ngx.log(ngx.ERR, "auto-ssl: renewal error for ", domain, ": ", err)
+      elseif err then
+        ngx.log(ngx.ERR, "auto-ssl: renewal error for ", domain, ": ", err)
+      end
     end
   end
 end

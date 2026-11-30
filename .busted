@@ -9,7 +9,7 @@ return {
     ["shuffle-files"] = true,
     ["shuffle-tests"] = true,
 
-    -- Disable auto-insulate so we can persist processes (like redis and ngrok)
+    -- Disable auto-insulate so we can persist processes (like redis and the tunnel)
     -- across test files.
     ["auto-insulate"] = false,
   },
