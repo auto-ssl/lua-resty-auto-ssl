@@ -94,11 +94,13 @@ function _M.issue_cert_lock(self, domain)
   local key = domain .. ":issue_cert_lock"
   local lock_rand_value = str.to_hex(resty_random.bytes(32))
 
-  -- Wait up to 30 seconds for any existing locks to be unlocked.
+  -- Wait up to 60 seconds for any existing locks to be unlocked. Starting
+  -- sockproc or dehydrated's shell run may take that long, so a shorter wait
+  -- would steal locks that are still being used.
   local unlocked = false
   local wait_time = 0
   local sleep_time = 0.5
-  local max_time = 30
+  local max_time = 60
   repeat
     local existing_value = self.adapter:get(key)
     if not existing_value then
@@ -110,7 +112,11 @@ function _M.issue_cert_lock(self, domain)
   until unlocked or wait_time > max_time
 
   -- Create a new lock.
-  local ok, err = self.adapter:set(key, lock_rand_value, { exptime = 30 })
+  if not unlocked then
+    ngx.log(ngx.WARN, "auto-ssl: timed out waiting for the ", domain, " certificate lock, taking it over")
+  end
+
+  local ok, err = self.adapter:set(key, lock_rand_value, { exptime = 300 })
   if not ok then
     return nil, err
   else

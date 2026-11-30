@@ -33,7 +33,11 @@ return function(force)
   end
 
   -- Add lock to ensure only a single start command is attempted at a time.
-  local start_lock, new_lock_err = lock:new("auto_ssl_settings", { exptime = 600, timeout = 0 })
+  -- resty.lock waits with ngx.sleep, which is not available in
+  -- init_worker_by_lua, so workers there only try once and leave the start to
+  -- whoever holds the lock.
+  local lock_timeout = ngx.get_phase() == "init_worker" and 0 or 5
+  local start_lock, new_lock_err = lock:new("auto_ssl_settings", { exptime = 60, timeout = lock_timeout })
   if new_lock_err then
     ngx.log(ngx.ERR, "Failed to create lock: ", new_lock_err)
     return
@@ -41,6 +45,16 @@ return function(force)
 
   local _, lock_err = start_lock:lock("start_sockproc")
   if lock_err then
+    return
+  end
+
+  -- Another worker may have finished starting sockproc while this one waited
+  -- for the lock, so the flag has to be checked again under the lock.
+  if settings:get("sockproc_started") and not force then
+    local unlock_ok, unlock_err = start_lock:unlock()
+    if not unlock_ok then
+      ngx.log(ngx.ERR, "auto-ssl: failed to unlock: ", unlock_err)
+    end
     return
   end
 

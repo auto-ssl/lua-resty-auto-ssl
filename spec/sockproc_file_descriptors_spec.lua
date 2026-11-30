@@ -102,6 +102,43 @@ describe("sockproc file descriptors", function()
     }, get_sockproc_file_descriptors("root"))
   end)
 
+  it("starts sockproc only once when called concurrently", function()
+    server.start({
+      auto_ssl_http_server_config = [[
+        location /start-sockproc-twice {
+          content_by_lua_block {
+            ngx.shared.auto_ssl_settings:set("sockproc_started", false)
+            local start_sockproc = require "resty.auto-ssl.utils.start_sockproc"
+
+            local first = ngx.thread.spawn(function()
+              start_sockproc()
+            end)
+            -- Let the first caller get into start() and take the lock.
+            ngx.sleep(0.05)
+            start_sockproc()
+            assert(ngx.thread.wait(first))
+
+            ngx.print("ok")
+          }
+        }
+      ]],
+    })
+
+    local httpc = http.new()
+    -- Consume everything logged during startup so only the request's starts
+    -- are counted.
+    server.nginx_error_log_tail:read()
+
+    local res, err = httpc:request_uri("http://127.0.0.1:9080/start-sockproc-twice")
+    assert.equal(nil, err)
+    assert.equal(200, res.status)
+    assert.equal("ok", res.body)
+
+    local error_log = server.nginx_error_log_tail:read()
+    local _, starts = string.gsub(error_log, "auto%-ssl: starting sockproc", "")
+    assert.equal(1, starts)
+  end)
+
   it("does not inherit nginx file descriptors when nginx started from directory workers don't have permissions to", function()
     server.start({
       pwd = "/root",

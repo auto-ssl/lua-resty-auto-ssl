@@ -69,8 +69,9 @@ end
 local function issue_cert(auto_ssl_instance, storage, domain)
   -- Before issuing a cert, create a local lock to ensure multiple workers
   -- don't simultaneously try to register the same cert. The shell command that
-  -- runs dehydrated may take up to 60s, so the lock has to outlive it.
-  local local_lock, new_local_lock_err = lock:new("auto_ssl", { exptime = 60, timeout = 65 })
+  -- runs dehydrated may take up to 60s, so the lock has to outlive it
+  -- comfortably (a retry can add another run on top).
+  local local_lock, new_local_lock_err = lock:new("auto_ssl", { exptime = 300, timeout = 65 })
   if new_local_lock_err then
     ngx.log(ngx.ERR, "auto-ssl: failed to create lock: ", new_local_lock_err)
     return

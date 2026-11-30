@@ -65,7 +65,9 @@ describe("multiple workers", function()
     end
 
     local error_log = server.nginx_error_log_tail:read()
-    assert.matches("issuing new certificate for", error_log, nil, true)
+    -- Exactly once: concurrent workers must not each start sockproc.
+    local _, issuance_count = string.gsub(error_log, "issuing new certificate for", "")
+    assert.equal(1, issuance_count)
 
     -- Make some more concurrent requests after waiting for the first batch
     -- to succeed. All of these should then be dealing with the cached certs.
