@@ -692,6 +692,33 @@ describe("sanity", function()
       assert.is_truthy(config:find("\nCONFIG_D='", 1, true))
     end)
 
+    it("logs a storage error instead of treating it as a missing certificate", function()
+      server.start()
+      local has_certificate = require "resty.auto-ssl.utils.has_certificate"
+
+      local instance = {
+        storage = {
+          get_cert = function() return nil, "storage connection refused" end,
+        },
+      }
+
+      local original_log = ngx.log
+      local lines = {}
+      ngx.log = function(_, ...)
+        local parts = {}
+        for i = 1, select("#", ...) do
+          parts[i] = tostring((select(i, ...)))
+        end
+        lines[#lines + 1] = table.concat(parts)
+      end
+
+      local found = has_certificate(instance, "storage-error.example")
+      ngx.log = original_log
+
+      assert.is_false(found)
+      assert.matches("auto-ssl: failed to check certificate storage for storage-error.example: storage connection refused", table.concat(lines, "\n"), nil, true)
+    end)
+
     it("logs a clear error when there is no storage adapter", function()
       server.start()
       local init_worker = require "resty.auto-ssl.init_worker"

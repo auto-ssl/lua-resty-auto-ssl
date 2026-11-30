@@ -8,10 +8,11 @@ return function(auto_ssl_instance)
   -- which the anchored token pattern below would then have to strip.
   local path = ngx.var.uri
   local matches, match_err = ngx.re.match(path, "/([A-Za-z0-9\\-_]+)$", "jo")
-  if not matches or not matches[1] then
-    ngx.exit(ngx.HTTP_NOT_FOUND)
-  elseif match_err then
+  if match_err then
     ngx.log(ngx.ERR, "auto-ssl: regex error: ", match_err)
+  end
+  if not matches then
+    ngx.exit(ngx.HTTP_NOT_FOUND)
   end
   local token_filename = matches[1]
 
