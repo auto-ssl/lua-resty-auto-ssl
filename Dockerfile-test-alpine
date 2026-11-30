@@ -1,4 +1,5 @@
-FROM openresty/openresty:1.15.8.2-1-alpine-fat
+# Digest-pinned so a re-tagged base image cannot change what we build.
+FROM openresty/openresty:1.31.9.1-1-alpine-fat@sha256:525a55b24a31ac0e523d92e01beb1f9229161ea9b564a3ea18997c3431fffb61
 
 RUN mkdir /app
 WORKDIR /app

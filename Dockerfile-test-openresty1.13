@@ -1,4 +1,5 @@
-FROM openresty/openresty:1.13.6.2-2-centos
+# Digest-pinned so a re-tagged base image cannot change what we build.
+FROM openresty/openresty:1.13.6.2-2-centos@sha256:33984fb3dd320248b0c13f74b646564bcebd5f9757d115f06d1c57bd5ab177a9
 
 # CentOS 7 is EOL: mirrorlist.centos.org no longer resolves, so point the base
 # repos at the last published vault snapshot (hosted by the CERN mirror because
@@ -35,22 +36,17 @@ RUN yum -y install epel-release && \
     tar && \
   yum clean all
 
-# The bundled luarocks is 2.4 and the luarocks.org manifest has grown past
-# LuaJIT's 65536 constants per function limit. Run luarocks against PUC Lua 5.1
-# (rock modules are still loaded by LuaJIT at test time) and let its bundled
-# Lua 5.1-era code build with a modern gcc.
-RUN sed -i 's|defaults.variables.CFLAGS = "-O2"|defaults.variables.CFLAGS = "-O2 -std=gnu99"|' \
-    /usr/local/openresty/luajit/share/lua/5.1/luarocks/cfg.lua && \
-  sed -i 's|^defaults.variables.LUA = .*|defaults.variables.LUA = "/usr/bin/lua"|' \
-    /usr/local/openresty/luajit/share/lua/5.1/luarocks/cfg.lua && \
-  sed -i '1s|.*|#!/usr/bin/lua|' /usr/local/openresty/luajit/bin/luarocks && \
-  printf '%s\n' \
-    '#!/bin/sh' \
-    'LUA_PATH="/usr/local/openresty/luajit/share/lua/5.1/?.lua;/usr/local/openresty/luajit/share/lua/5.1/?/init.lua;${LUA_PATH:-};;"' \
-    'export LUA_PATH' \
-    'exec /usr/local/openresty/luajit/bin/luarocks "$@"' \
-    > /usr/local/bin/luarocks && \
-  chmod +x /usr/local/bin/luarocks
+# The bundled LuaRocks is 2.4 and cannot read the rockspec format 3.0 that the
+# current test dependencies ship as, so build a current LuaRocks against the
+# system Lua 5.1 (rock modules are still loaded by the image's LuaJIT at test
+# time). The 2014-era gcc needs an explicit gnu99 for C rocks.
+ARG LUAROCKS_VERSION=3.13.0
+RUN curl -fsSL --retry 3 -o /tmp/luarocks.tar.gz "https://luarocks.org/releases/luarocks-${LUAROCKS_VERSION}.tar.gz" && \
+  cd /tmp && tar xf luarocks.tar.gz && cd "luarocks-${LUAROCKS_VERSION}" && \
+  ./configure --prefix=/usr/local --with-lua=/usr --lua-version=5.1 && \
+  make && make install && \
+  sed -i 's|or "-O2"$|or "-O2 -fPIC -std=gnu99"|' /usr/local/share/lua/5.1/luarocks/core/cfg.lua && \
+  cd /tmp && rm -rf luarocks.tar.gz "luarocks-${LUAROCKS_VERSION}"
 
 RUN mkdir /app
 WORKDIR /app

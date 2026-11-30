@@ -10,7 +10,7 @@ description = {
   license = "MIT",
 }
 dependencies = {
-  "lua-resty-http",
+  "lua-resty-http >= 0.18.0",
   "shell-games >= 1.1.0",
 }
 build = {

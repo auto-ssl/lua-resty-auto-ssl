@@ -4,7 +4,7 @@ BUILD_DIR?=$(ROOT_DIR)/build
 # v0.7.2: older revisions expect the certificate URL in the finalize response,
 # while Let's Encrypt now finalizes asynchronously ("processing") and needs polling.
 DEHYDRATED_VERSION:=fcca67b53c199d00463f3bc1a010c0a332d948f2
-LUA_RESTY_SHELL_VERSION:=955243d70506c21e7cc29f61d745d1a8a718994f
+LUA_RESTY_SHELL_VERSION:=c5022bcf130a01ed5b0ffc3f81c1cfd38611d24e
 SOCKPROC_VERSION:=92aba736027bb5d96e190b71555857ac5bb6b2be
 
 RUNTIME_DEPENDENCIES:=bash cc curl cut date diff grep install make mkdir mktemp openssl sed tar
@@ -62,6 +62,12 @@ $(BUILD_DIR)/bin/sockproc: | $(BUILD_DIR)
 	mkdir -p $(BUILD_DIR)/bin
 	cd $(BUILD_DIR) && curl -fsSL --retry 3 -o sockproc-$(SOCKPROC_VERSION).tar.gz "https://github.com/juce/sockproc/archive/$(SOCKPROC_VERSION).tar.gz"
 	cd $(BUILD_DIR) && tar -xf sockproc-$(SOCKPROC_VERSION).tar.gz
+	# sockproc declares its SIGCHLD handler as `void proc_exit()`; current
+	# compilers read that as (void) and reject it against signal(2)'s
+	# void (*)(int) -- an error under -Werror. Fix the prototype instead of
+	# dropping the warning.
+	sed -i.bak 's/^void proc_exit() {}/void proc_exit(int sig) { (void) sig; }/' $(BUILD_DIR)/sockproc-$(SOCKPROC_VERSION)/sockproc.c
+	rm -f $(BUILD_DIR)/sockproc-$(SOCKPROC_VERSION)/sockproc.c.bak
 	cd $(BUILD_DIR)/sockproc-$(SOCKPROC_VERSION) && make
 	cp $(BUILD_DIR)/sockproc-$(SOCKPROC_VERSION)/sockproc $@
 	chmod +x $@
@@ -87,17 +93,17 @@ LUAROCKS_ENV:=LUA_PATH="$(LUAROCKS_LUA_PATH)" LUA_CPATH="$(LUAROCKS_LUA_CPATH)"
 install-test-deps:
 	rm -rf $(TEST_LUAROCKS)
 	mkdir -p $(TEST_LUAROCKS)
-	$(LUAROCKS_ENV) luarocks --tree=$(TEST_LUAROCKS) install busted 2.0.0-1
+	$(LUAROCKS_ENV) luarocks --tree=$(TEST_LUAROCKS) install busted 2.3.0-1
 	$(LUAROCKS_ENV) luarocks --tree=$(TEST_LUAROCKS) install etlua 1.3.0-1
-	$(LUAROCKS_ENV) luarocks --tree=$(TEST_LUAROCKS) install inspect 3.1.1-0
-	$(LUAROCKS_ENV) luarocks --tree=$(TEST_LUAROCKS) install lua-resty-http 0.15-0
-	$(LUAROCKS_ENV) luarocks --tree=$(TEST_LUAROCKS) install luacheck 0.23.0-1
-	$(LUAROCKS_ENV) luarocks --tree=$(TEST_LUAROCKS) install luaposix 34.1.1-1
-	$(LUAROCKS_ENV) luarocks --tree=$(TEST_LUAROCKS) install penlight 1.5.4-1
+	$(LUAROCKS_ENV) luarocks --tree=$(TEST_LUAROCKS) install inspect 3.1.3-0
+	$(LUAROCKS_ENV) luarocks --tree=$(TEST_LUAROCKS) install lua-resty-http 0.18.0-0
+	$(LUAROCKS_ENV) luarocks --tree=$(TEST_LUAROCKS) install luacheck 1.2.0-1
+	$(LUAROCKS_ENV) luarocks --tree=$(TEST_LUAROCKS) install luaposix 39-1
+	$(LUAROCKS_ENV) luarocks --tree=$(TEST_LUAROCKS) install penlight 1.15.0-1
 	$(LUAROCKS_ENV) luarocks --tree=$(TEST_LUAROCKS) install luarocks-fetch-gitrec
-	rm -rf /tmp/lua-process && git clone -q --depth 1 --recurse-submodules --branch v1.9.0 https://github.com/mah0x211/lua-process.git /tmp/lua-process
-	cd /tmp/lua-process && $(LUAROCKS_ENV) luarocks --tree=$(TEST_LUAROCKS) make rockspecs/process-1.9.0-1.rockspec
-	$(LUAROCKS_ENV) luarocks --tree=$(TEST_LUAROCKS) install shell-games 1.0.1-1
+	rm -rf /tmp/lua-process && git clone -q --depth 1 --recurse-submodules --branch v1.9.1 https://github.com/mah0x211/lua-process.git /tmp/lua-process
+	cd /tmp/lua-process && $(LUAROCKS_ENV) luarocks --tree=$(TEST_LUAROCKS) make rockspecs/process-1.9.1-1.rockspec
+	$(LUAROCKS_ENV) luarocks --tree=$(TEST_LUAROCKS) install shell-games 1.1.0-1
 
 lint:
 	$(LUAROCKS_ENV) luacheck lib spec
@@ -106,7 +112,7 @@ test:
 	luarocks --tree=$(TEST_LUAROCKS) make ./lua-resty-auto-ssl-git-1.rockspec
 	rm -rf $(SERVER_LUAROCKS)
 	luarocks --tree=$(SERVER_LUAROCKS) make ./lua-resty-auto-ssl-git-1.rockspec
-	luarocks --tree=$(SERVER_LUAROCKS) install dkjson 2.5-2
+	luarocks --tree=$(SERVER_LUAROCKS) install dkjson 2.11-1
 	# lua-resty-http logs a warning on every connection when resty.openssl is
 	# missing, and the suite asserts warning-free logs. OpenResty bundles it since
 	# 1.21, so only the older images need it from the server tree.

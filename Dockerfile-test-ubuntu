@@ -1,6 +1,7 @@
-FROM openresty/openresty:1.15.8.2-1-bionic
+# Digest-pinned so a re-tagged base image cannot change what we build.
+FROM openresty/openresty:1.31.9.1-noble@sha256:d4564b49b837a4fd633f9131ebbf6d800e28fd6cc5a6594cb903bc42472d8349
 
-ENV DEBIAN_FRONTEND noninteractive
+ENV DEBIAN_FRONTEND=noninteractive
 
 # Runtime, build and test dependencies (git is only needed for `make release`).
 # The ACME http-01 tests need a publicly reachable tunnel. localhost.run is

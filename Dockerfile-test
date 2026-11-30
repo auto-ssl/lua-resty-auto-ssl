@@ -1,4 +1,5 @@
-FROM rockylinux:10
+# Digest-pinned so a re-tagged base image cannot change what we build.
+FROM rockylinux:10.3@sha256:48fbd5632d0593a347f3a36b30ae857b3a4a66862a013be9d2ce47d1eb94d61c
 
 # OpenResty's Rocky repo has no el10 tree yet; the el9 packages run on el10.
 RUN curl -fsSL -o /etc/yum.repos.d/openresty.repo https://openresty.org/package/rocky/openresty2.repo && \
@@ -53,6 +54,12 @@ RUN curl -fsSL --retry 3 -o /tmp/lua.tar.gz https://www.lua.org/ftp/lua-5.1.5.ta
 # running under the distro Lua (whose constant limit can load the manifest).
 RUN printf '#!/bin/sh\nexec /usr/bin/luarocks "$@" --lua-dir=/usr/local/lua51 --lua-version=5.1\n' > /usr/local/bin/luarocks && \
   chmod +x /usr/local/bin/luarocks
+
+# luaposix and its std.normalize dependency build through the "luke" backend.
+# LuaRocks itself runs under the distro Lua while the rocks target 5.1, so the
+# backend has to be visible to both module paths.
+RUN luarocks install luarocks-build-luke && \
+  install -Dm 644 /usr/share/lua/5.1/luarocks/build/luke.lua /usr/share/lua/5.4/luarocks/build/luke.lua
 
 RUN mkdir /app
 WORKDIR /app

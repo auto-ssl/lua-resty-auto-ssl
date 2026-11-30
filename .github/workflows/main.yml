@@ -15,7 +15,8 @@ permissions:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -26,13 +27,15 @@ jobs:
           - openresty1.13
           - lua51
     steps:
-      - uses: actions/checkout@v4
+      # Actions are pinned to the commit SHA of the release named in the
+      # comment, so a moved tag cannot silently change what runs here.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Build Container
-        run: docker-compose build ${{ matrix.variant }}
+        run: docker compose build ${{ matrix.variant }}
       - name: Lint
-        run: docker-compose run --rm ${{ matrix.variant }} make lint
+        run: docker compose run --rm ${{ matrix.variant }} make lint
       - name: Test
-        run: docker-compose run --name "${{ matrix.variant }}-test" ${{ matrix.variant }} make test
+        run: docker compose run --name "${{ matrix.variant }}-test" ${{ matrix.variant }} make test
       - name: Copy Artifacts
         if: always()
         run: |
@@ -40,7 +43,7 @@ jobs:
           docker cp ${{ matrix.variant }}-test:/tmp/resty-auto-ssl-test /tmp/resty-auto-ssl-test || echo "no artifacts to copy"
       - name: Upload Artifacts
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: "${{ matrix.variant }}-logs"
           path: /tmp/resty-auto-ssl-test
