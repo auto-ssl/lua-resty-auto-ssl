@@ -1,34 +1,48 @@
-FROM openresty/openresty:1.15.8.2-1-bionic
+# Digest-pinned so a re-tagged base image cannot change what we build.
+FROM openresty/openresty:1.31.9.1-noble@sha256:d4564b49b837a4fd633f9131ebbf6d800e28fd6cc5a6594cb903bc42472d8349
 
-ENV DEBIAN_FRONTEND noninteractive
+ENV DEBIAN_FRONTEND=noninteractive
 
-# Runtime dependencies
+# Runtime, build and test dependencies (git is only needed for `make release`).
+# The ACME http-01 tests need a publicly reachable tunnel. localhost.run is
+# keyless and forwards ACME challenges (ngrok's free plan does not; cloudflared
+# quick tunnels are rate limited per IP).
 RUN apt-get update && \
-  apt-get -y install \
+  apt-get -y install --no-install-recommends \
     bash \
+    bsdmainutils \
+    ca-certificates \
     coreutils \
     curl \
     diffutils \
-    grep \
-    openssl \
-    sed
-
-# Build dependencies.
-RUN apt-get update && \
-  apt-get -y install make
-
-# Test dependencies
-RUN apt-get update && \
-  apt-get -y install \
+    gcc \
     git \
+    grep \
+    libc6-dev \
+    liblua5.1-0-dev \
     lsof \
-    lua5.2 \
+    lua5.1 \
+    make \
+    openssh-client \
+    openssl \
     redis-server \
+    sed \
     sudo \
     tzdata && \
-  curl -fsSL -o /tmp/ngrok.deb https://bin.equinox.io/a/b2wQezFbsHk/ngrok-2.3.34-linux-amd64.deb && \
-  dpkg -i /tmp/ngrok.deb || apt-get -fy install && \
-  rm -f /tmp/ngrok.deb
+  apt-get clean && \
+  rm -rf /var/lib/apt/lists/*
+
+# The luarocks.org manifest has grown past LuaJIT's 65536 constants per
+# function limit, so run luarocks against PUC Lua 5.1 instead of the bundled
+# LuaJIT (rock modules are still loaded by LuaJIT at test time).
+RUN sed -i '1s|.*|#!/usr/bin/lua5.1|' /usr/local/openresty/luajit/bin/luarocks && \
+  printf '%s\n' \
+    '#!/bin/sh' \
+    'LUA_PATH="/usr/local/openresty/luajit/share/lua/5.1/?.lua;/usr/local/openresty/luajit/share/lua/5.1/?/init.lua;${LUA_PATH:-};;"' \
+    'export LUA_PATH' \
+    'exec /usr/local/openresty/luajit/bin/luarocks "$@" --lua-dir=/usr --lua-version=5.1' \
+    > /usr/local/bin/luarocks && \
+  chmod +x /usr/local/bin/luarocks
 
 RUN mkdir /app
 WORKDIR /app
@@ -36,9 +50,9 @@ WORKDIR /app
 COPY Makefile /app/Makefile
 RUN make install-test-deps
 
+# The Makefile scopes LUA_PATH/LUA_CPATH to the commands that need the test
+# rock tree, so `luarocks make` still deploys the module into the server tree.
 ENV PATH="/tmp/resty-auto-ssl-test-luarocks/bin:${PATH}"
-ENV LUA_PATH="/tmp/resty-auto-ssl-test-luarocks/share/lua/5.1/?.lua;/tmp/resty-auto-ssl-test-luarocks/share/lua/5.1/?/init.lua;${LUA_PATH}"
-ENV LUA_CPATH="/tmp/resty-auto-ssl-test-luarocks/lib/lua/5.1/?.so;${LUA_CPATH}"
 
 COPY . /app
 

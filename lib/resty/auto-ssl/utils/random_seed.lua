@@ -13,8 +13,17 @@ local function seed()
     random = random_bytes(num_bytes, false)
   end
 
-  local byte1, byte2, byte3, byte4 = string.byte(random, 1, 4)
-  local randomseed = byte1 * 0x1000000 + byte2 * 0x10000 + byte3 * 0x100 + byte4
+  local randomseed
+  if random and #random >= num_bytes then
+    local byte1, byte2, byte3, byte4 = string.byte(random, 1, 4)
+    randomseed = byte1 * 0x1000000 + byte2 * 0x10000 + byte3 * 0x100 + byte4
+  else
+    -- Both sources came back empty (or too short). Seeding should never be a
+    -- reason for the worker to fail to start, so fall back to something that
+    -- at least differs between the workers of one master.
+    ngx.log(ngx.WARN, "Could not generate random data for seeding math.randomseed. Falling back to the current time and worker pid.")
+    randomseed = os.time() + ngx.worker.pid()
+  end
 
   return math.randomseed(randomseed)
 end
