@@ -19,6 +19,12 @@ return function(auto_ssl_instance)
   -- call in the init_worker phase.
   random_seed()
 
+  -- Without the settings dict init_master bails out, so there is no usable
+  -- storage either; init_master already logged the actionable config error.
+  if not ngx.shared.auto_ssl_settings then
+    return
+  end
+
   -- Startup sockproc. This background process allows for non-blocking shell
   -- commands with resty.shell.
   --

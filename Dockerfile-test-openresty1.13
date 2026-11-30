@@ -1,40 +1,75 @@
 FROM openresty/openresty:1.13.6.2-2-centos
 
-# Runtime dependencies
-RUN yum -y install \
-  bash \
-  coreutils \
-  curl \
-  diffutils \
-  grep \
-  openssl \
-  sed
+# CentOS 7 is EOL: mirrorlist.centos.org no longer resolves, so point the base
+# repos at the last published vault snapshot (hosted by the CERN mirror because
+# vault.centos.org answers 403 for parts of the tree).
+RUN sed -i \
+    -e 's|^mirrorlist=|#mirrorlist=|' \
+    -e 's|^#baseurl=http://mirror.centos.org/centos|baseurl=https://linuxsoft.cern.ch/centos-vault|' \
+    -e 's|\$releasever|7.9.2009|' \
+    /etc/yum.repos.d/CentOS-Base.repo
 
-# Build dependencies.
-RUN yum -y install make
-
-# Test dependencies
+# Runtime, build and test dependencies.
+# The ACME http-01 tests need a publicly reachable tunnel. localhost.run is
+# keyless and forwards ACME challenges (ngrok's free plan does not; cloudflared
+# quick tunnels are rate limited per IP).
 RUN yum -y install epel-release && \
   yum -y install \
+    bash \
+    curl \
+    diffutils \
     gcc \
     git \
+    grep \
+    gzip \
     lsof \
     lua \
+    lua-devel \
+    make \
+    openssh-clients \
+    openssl \
     procps-ng \
     redis \
+    sed \
     sudo \
-    https://bin.equinox.io/a/6iuHhJeWypm/ngrok-2.3.34-linux-amd64.rpm
+    tar && \
+  yum clean all
+
+# The bundled luarocks is 2.4 and the luarocks.org manifest has grown past
+# LuaJIT's 65536 constants per function limit. Run luarocks against PUC Lua 5.1
+# (rock modules are still loaded by LuaJIT at test time) and let its bundled
+# Lua 5.1-era code build with a modern gcc.
+RUN sed -i 's|defaults.variables.CFLAGS = "-O2"|defaults.variables.CFLAGS = "-O2 -std=gnu99"|' \
+    /usr/local/openresty/luajit/share/lua/5.1/luarocks/cfg.lua && \
+  sed -i 's|^defaults.variables.LUA = .*|defaults.variables.LUA = "/usr/bin/lua"|' \
+    /usr/local/openresty/luajit/share/lua/5.1/luarocks/cfg.lua && \
+  sed -i '1s|.*|#!/usr/bin/lua|' /usr/local/openresty/luajit/bin/luarocks && \
+  printf '%s\n' \
+    '#!/bin/sh' \
+    'LUA_PATH="/usr/local/openresty/luajit/share/lua/5.1/?.lua;/usr/local/openresty/luajit/share/lua/5.1/?/init.lua;${LUA_PATH:-};;"' \
+    'export LUA_PATH' \
+    'exec /usr/local/openresty/luajit/bin/luarocks "$@"' \
+    > /usr/local/bin/luarocks && \
+  chmod +x /usr/local/bin/luarocks
 
 RUN mkdir /app
 WORKDIR /app
 
 COPY Makefile /app/Makefile
+
+# The Makefile scopes LUA_PATH/LUA_CPATH to the commands that need the test
+# rock tree, so `luarocks make` still deploys the module into the server tree.
+ENV PATH="/tmp/resty-auto-ssl-test-luarocks/bin:/usr/local/openresty/bin:/usr/local/openresty/nginx/sbin:${PATH}"
+
 RUN make install-test-deps
 
-ENV PATH="/tmp/resty-auto-ssl-test-luarocks/bin:${PATH}"
-ENV LUA_PATH="/tmp/resty-auto-ssl-test-luarocks/share/lua/5.1/?.lua;/tmp/resty-auto-ssl-test-luarocks/share/lua/5.1/?/init.lua;${LUA_PATH}"
-ENV LUA_CPATH="/tmp/resty-auto-ssl-test-luarocks/lib/lua/5.1/?.so;${LUA_CPATH}"
-
 COPY . /app
+
+# This is the only image whose LuaJIT predates OpenResty 1.21, and those builds
+# keep the heap below 4 GiB via MAP_32BIT. Rosetta on Apple silicon ignores that
+# flag, so without the shim nginx never starts on an arm64 host. The shim is
+# inert on real x86 (see the file header).
+RUN gcc -O2 -fPIC -shared -o /usr/local/lib/libmmap32.so /app/spec/support/mmap32_shim.c
+ENV LD_PRELOAD="/usr/local/lib/libmmap32.so"
 
 CMD ["bash"]
