@@ -43,7 +43,7 @@ describe("renewal", function()
       local _, connect_err = httpc:connect("127.0.0.1", 9444)
       assert.equal(nil, connect_err)
 
-      local _, ssl_err = httpc:ssl_handshake(nil, server.ngrok_hostname, true)
+      local _, ssl_err = httpc:ssl_handshake(nil, server.tunnel_hostname, true)
       assert.equal(nil, ssl_err)
 
       local res, request_err = httpc:request({ path = "/foo" })
@@ -55,7 +55,7 @@ describe("renewal", function()
       assert.equal("foo", body)
 
       local error_log = server.nginx_error_log_tail:read()
-      assert.matches("auto-ssl: issuing new certificate for " .. server.ngrok_hostname, error_log, nil, true)
+      assert.matches("auto-ssl: issuing new certificate for " .. server.tunnel_hostname, error_log, nil, true)
       assert.matches("allow_domain (renewal=false): domain=string", error_log, nil, true)
       assert.matches("allow_domain (renewal=false): auto_ssl=table", error_log, nil, true)
       assert.matches("allow_domain (renewal=false): ssl_options=table", error_log, nil, true)
@@ -72,7 +72,7 @@ describe("renewal", function()
       local _, connect_err = httpc:connect("127.0.0.1", 9444)
       assert.equal(nil, connect_err)
 
-      local _, ssl_err = httpc:ssl_handshake(nil, server.ngrok_hostname, true)
+      local _, ssl_err = httpc:ssl_handshake(nil, server.tunnel_hostname, true)
       assert.equal(nil, ssl_err)
 
       local res, request_err = httpc:request({ path = "/foo" })
@@ -84,14 +84,14 @@ describe("renewal", function()
       assert.equal("foo", body)
 
       local error_log = server.nginx_error_log_tail:read()
-      assert.Not.matches("auto-ssl: issuing new certificate for " .. server.ngrok_hostname, error_log, nil, true)
-      assert.matches("auto-ssl: checking certificate renewals for " .. server.ngrok_hostname, error_log, nil, true)
-      assert.matches("auto-ssl: expiry date is more than 30 days out, skipping renewal: " .. server.ngrok_hostname, error_log, nil, true)
+      assert.Not.matches("auto-ssl: issuing new certificate for " .. server.tunnel_hostname, error_log, nil, true)
+      assert.matches("auto-ssl: checking certificate renewals for " .. server.tunnel_hostname, error_log, nil, true)
+      assert.matches("auto-ssl: expiry date is more than 30 days out, skipping renewal: " .. server.tunnel_hostname, error_log, nil, true)
       assert.Not.matches("allow_domain (renewal=true)", error_log, nil, true)
     end
 
     -- Alter certificate so that it's expired and up for renewal.
-    local cert_path = server.current_test_dir .. "/auto-ssl/storage/file/" .. ngx.escape_uri(server.ngrok_hostname .. ":latest")
+    local cert_path = server.current_test_dir .. "/auto-ssl/storage/file/" .. ngx.escape_uri(server.tunnel_hostname .. ":latest")
     local content = assert(file.read(cert_path))
     local data = assert(cjson.decode(content))
     assert.number(data["expiry"])
@@ -107,7 +107,7 @@ describe("renewal", function()
       local _, connect_err = httpc:connect("127.0.0.1", 9444)
       assert.equal(nil, connect_err)
 
-      local _, ssl_err = httpc:ssl_handshake(nil, server.ngrok_hostname, true)
+      local _, ssl_err = httpc:ssl_handshake(nil, server.tunnel_hostname, true)
       assert.equal(nil, ssl_err)
 
       local res, request_err = httpc:request({ path = "/foo" })
@@ -119,15 +119,52 @@ describe("renewal", function()
       assert.equal("foo", body)
 
       local error_log = server.nginx_error_log_tail:read()
-      assert.Not.matches("auto-ssl: issuing new certificate for " .. server.ngrok_hostname, error_log, nil, true)
-      assert.matches("auto-ssl: checking certificate renewals for " .. server.ngrok_hostname, error_log, nil, true)
-      assert.Not.matches("auto-ssl: expiry date is more than 30 days out, skipping renewal: " .. server.ngrok_hostname, error_log, nil, true)
+      assert.Not.matches("auto-ssl: issuing new certificate for " .. server.tunnel_hostname, error_log, nil, true)
+      assert.matches("auto-ssl: checking certificate renewals for " .. server.tunnel_hostname, error_log, nil, true)
+      assert.Not.matches("auto-ssl: expiry date is more than 30 days out, skipping renewal: " .. server.tunnel_hostname, error_log, nil, true)
       assert.matches("allow_domain (renewal=true): domain=string", error_log, nil, true)
       assert.matches("allow_domain (renewal=true): auto_ssl=table", error_log, nil, true)
       assert.matches("allow_domain (renewal=true): ssl_options=nil", error_log, nil, true)
       assert.Not.matches("allow_domain (renewal=true): ssl_options=table", error_log, nil, true)
       assert.matches("allow_domain (renewal=true): renewal=boolean", error_log, nil, true)
-      assert.matches("auto-ssl: domain not allowed, not renewing: " .. server.ngrok_hostname, error_log, nil, true)
+      assert.matches("auto-ssl: domain not allowed, not renewing: " .. server.tunnel_hostname, error_log, nil, true)
     end
+  end)
+
+  it("keeps renewing other domains when one domain raises", function()
+    server.start({
+      auto_ssl_pre_new = [[
+        options["renew_check_interval"] = 1
+        options["allow_domain"] = function(domain, auto_ssl, ssl_options, renewal)
+          if renewal and domain == "bad.example" then
+            error("boom")
+          end
+          return false
+        end
+      ]],
+    })
+
+    -- Seed three certificates that are up for renewal soon. They are not
+    -- expired, so returning false from allow_domain does not delete them.
+    local storage_dir = server.current_test_dir .. "/auto-ssl/storage/file"
+    for _, domain in ipairs({ "alpha.example", "bad.example", "gamma.example" }) do
+      local handle = assert(io.open(storage_dir .. "/" .. ngx.escape_uri(domain .. ":latest"), "w"))
+      local encoded = assert(cjson.encode({
+        fullchain_pem = "fullchain",
+        privkey_pem = "privkey",
+        expiry = ngx.now() + 3600,
+      }))
+      handle:write(encoded)
+      handle:close()
+    end
+
+    -- Wait for a renewal cycle to run.
+    ngx.sleep(4)
+
+    local error_log = server.nginx_error_log_tail:read()
+    for _, domain in ipairs({ "alpha.example", "bad.example", "gamma.example" }) do
+      assert.matches("auto-ssl: checking certificate renewals for " .. domain, error_log, nil, true)
+    end
+    assert.matches("auto-ssl: renewal error for bad.example", error_log, nil, true)
   end)
 end)

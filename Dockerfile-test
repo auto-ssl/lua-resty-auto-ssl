@@ -1,42 +1,69 @@
-FROM openresty/openresty:1.15.8.1-4-centos
+FROM rockylinux:10
 
-# Runtime dependencies
-RUN yum -y install \
-  bash \
-  coreutils \
-  curl \
-  diffutils \
-  grep \
-  openssl \
-  sed
+# OpenResty's Rocky repo has no el10 tree yet; the el9 packages run on el10.
+RUN curl -fsSL -o /etc/yum.repos.d/openresty.repo https://openresty.org/package/rocky/openresty2.repo && \
+  sed -i 's|$releasever|9|' /etc/yum.repos.d/openresty.repo && \
+  rpm --import https://openresty.org/package/pubkey2.gpg
 
-# Build dependencies.
-RUN yum -y install make
-
-# Dependencies for the release process.
-RUN yum -y install git zip
-
-# Test dependencies
-RUN yum -y install epel-release && \
-  yum -y install \
+# Runtime, build and test dependencies. git and zip are only needed for `make release`.
+# valkey replaces redis-server (Rocky 10 dropped redis), luarocks comes from EPEL and
+# is pointed at a PUC Lua 5.1 build because the luarocks.org manifest exceeds
+# LuaJIT's 65536-constants-per-function limit.
+# The ACME http-01 tests need a publicly reachable tunnel. localhost.run is
+# keyless and forwards ACME challenges (ngrok's free plan does not; cloudflared
+# quick tunnels are rate limited per IP).
+RUN dnf -y install epel-release && \
+  dnf -y install \
+    bash \
+    curl \
+    diffutils \
     gcc \
+    gcc-c++ \
     git \
+    grep \
+    gzip \
     lsof \
-    lua \
+    make \
+    openssh-clients \
+    openssl \
     procps-ng \
-    redis \
+    readline-devel \
+    sed \
     sudo \
-    https://bin.equinox.io/a/6iuHhJeWypm/ngrok-2.3.34-linux-amd64.rpm
+    tar \
+    tzdata \
+    unzip \
+    valkey \
+    zip \
+    openresty \
+    openresty-resty \
+    luarocks && \
+  ln -sf /usr/bin/valkey-server /usr/local/bin/redis-server && \
+  dnf clean all && \
+  rm -rf /var/cache/dnf
+
+# PUC Lua 5.1, only used as the luarocks target interpreter.
+RUN curl -fsSL --retry 3 -o /tmp/lua.tar.gz https://www.lua.org/ftp/lua-5.1.5.tar.gz && \
+  cd /tmp && tar xf lua.tar.gz && cd lua-5.1.5 && \
+  make linux MYCFLAGS="-fPIC" && \
+  make install INSTALL_TOP=/usr/local/lua51 && \
+  cd /tmp && rm -rf lua.tar.gz lua-5.1.5
+
+# Bind luarocks to the 5.1 interpreter while the luarocks process itself keeps
+# running under the distro Lua (whose constant limit can load the manifest).
+RUN printf '#!/bin/sh\nexec /usr/bin/luarocks "$@" --lua-dir=/usr/local/lua51 --lua-version=5.1\n' > /usr/local/bin/luarocks && \
+  chmod +x /usr/local/bin/luarocks
 
 RUN mkdir /app
 WORKDIR /app
 
 COPY Makefile /app/Makefile
-RUN make install-test-deps
 
-ENV PATH="/tmp/resty-auto-ssl-test-luarocks/bin:${PATH}"
-ENV LUA_PATH="/tmp/resty-auto-ssl-test-luarocks/share/lua/5.1/?.lua;/tmp/resty-auto-ssl-test-luarocks/share/lua/5.1/?/init.lua;${LUA_PATH}"
-ENV LUA_CPATH="/tmp/resty-auto-ssl-test-luarocks/lib/lua/5.1/?.so;${LUA_CPATH}"
+# The Makefile scopes LUA_PATH/LUA_CPATH to the commands that need the test
+# rock tree, so `luarocks make` still deploys the module into the server tree.
+ENV PATH="/tmp/resty-auto-ssl-test-luarocks/bin:/usr/local/openresty/bin:/usr/local/openresty/nginx/sbin:${PATH}"
+
+RUN make install-test-deps
 
 COPY . /app
 
