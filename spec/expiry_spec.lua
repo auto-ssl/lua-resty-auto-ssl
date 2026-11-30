@@ -98,6 +98,81 @@ describe("expiry", function()
     assert.Not.matches("[emerg]", error_log, nil, true)
   end)
 
+  it("invalidates the DER cache after a renewal", function()
+    server.start({
+      auto_ssl_pre_new = [[
+        options["renew_check_interval"] = 1
+      ]],
+      auto_ssl_http_server_config = [[
+        location /der-cache {
+          content_by_lua_block {
+            local domain = ngx.var.arg_domain
+            local cached = ngx.shared.auto_ssl:get("domain:fullchain_der:" .. domain) ~= nil
+              and ngx.shared.auto_ssl:get("domain:privkey_der:" .. domain) ~= nil
+            ngx.print(tostring(cached))
+          }
+        }
+      ]],
+    })
+
+    local function der_cache_state()
+      local httpc = http.new()
+      local res, err = httpc:request_uri("http://127.0.0.1:9080/der-cache?domain=" .. server.tunnel_hostname)
+      assert.equal(nil, err)
+      assert.equal(200, res.status)
+      return res.body
+    end
+
+    local httpc = http.new()
+    local _, connect_err = httpc:connect("127.0.0.1", 9443)
+    assert.equal(nil, connect_err)
+
+    local _, ssl_err = httpc:ssl_handshake(nil, server.tunnel_hostname, true)
+    assert.equal(nil, ssl_err)
+
+    assert.equal("true", der_cache_state())
+
+    -- Make the stored certificate due for renewal.
+    local cert_path = server.current_test_dir .. "/auto-ssl/storage/file/" .. ngx.escape_uri(server.tunnel_hostname .. ":latest")
+    local relative_to = function(path)
+      local content, read_err = file.read(path)
+      assert(content, read_err)
+      local decoded, decode_err = cjson.decode(content)
+      assert(decoded, decode_err)
+      return decoded
+    end
+
+    local data = relative_to(cert_path)
+    data["expiry"] = 1000
+    assert(file.write(cert_path, assert(cjson.encode(data))))
+
+    -- dehydrated decides on renewal from its own certificate files, so drop
+    -- them to make sure it actually reissues.
+    local dehydrated_cert_dir = server.current_test_dir .. "/auto-ssl/letsencrypt/certs/" .. server.tunnel_hostname
+    for _, name in ipairs({ "cert.pem", "fullchain.pem", "chain.pem", "privkey.pem" }) do
+      os.remove(dehydrated_cert_dir .. "/" .. name)
+    end
+
+    -- Wait for a renewal cycle to reach the point where it invalidated the
+    -- cache (dehydrated takes a while and may need several cycles).
+    local deadline = ngx.now() + 120
+    while der_cache_state() ~= "false" do
+      assert.is_true(ngx.now() < deadline, "the DER cache was not invalidated in time")
+      ngx.sleep(2)
+    end
+
+    -- The stale DER must be gone, and the next handshake must re-read the
+    -- certificate from storage and be served successfully.
+    httpc = http.new()
+    local _, renewal_connect_err = httpc:connect("127.0.0.1", 9443)
+    assert.equal(nil, renewal_connect_err)
+
+    local _, renewal_ssl_err = httpc:ssl_handshake(nil, server.tunnel_hostname, true)
+    assert.equal(nil, renewal_ssl_err)
+
+    assert.equal("true", der_cache_state())
+  end)
+
   it("removes cert if expiration has expired and renewal fails", function()
     server.start({
       auto_ssl_pre_new = [[

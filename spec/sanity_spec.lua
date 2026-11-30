@@ -578,6 +578,72 @@ describe("sanity", function()
     assert.matches("not found", data["inspect"], nil, true)
   end)
 
+  it("keeps the fallback certificate when setting the certificate fails", function()
+    -- Restoring the fallback needs the request's SSL*, which only exists in
+    -- lua-nginx-module 0.10.10+ (OpenResty 1.15.8.1+).
+    if not require("ngx.ssl").get_req_ssl_pointer then
+      return pending("OpenResty too old to read the fallback certificate back")
+    end
+
+    server.start({
+      auto_ssl_pre_new = [[
+        local ssl = require "ngx.ssl"
+        ssl.set_der_cert = function() return nil, "simulated failure" end
+      ]],
+    })
+
+    local httpc = http.new()
+    local _, connect_err = httpc:connect("127.0.0.1", 9443)
+    assert.equal(nil, connect_err)
+
+    local _, ssl_err = httpc:ssl_handshake(nil, server.tunnel_hostname, true)
+    assert.matches("^18: self[- ]signed certificate$", ssl_err)
+
+    local error_log = server.nginx_error_log_tail:read()
+    assert.matches("auto-ssl: failed to set certificate for " .. server.tunnel_hostname .. " - using fallback - failed to set certificate - simulated failure", error_log, nil, true)
+  end)
+
+  it("caches the OCSP response per certificate instead of per domain", function()
+    server.start({
+      auto_ssl_http_server_config = [[
+        location /ocsp-cache {
+          content_by_lua_block {
+            local cjson = require "cjson.safe"
+            local domain = ngx.var.arg_domain
+            local keys = {}
+            for _, key in ipairs(ngx.shared.auto_ssl:get_keys(0)) do
+              if string.find(key, "^domain:ocsp:", 1) then
+                table.insert(keys, key)
+              end
+            end
+            ngx.print(cjson.encode({
+              legacy_key_used = ngx.shared.auto_ssl:get("domain:ocsp:" .. domain) ~= nil,
+              keys = keys,
+            }))
+          }
+        }
+      ]],
+    })
+
+    local httpc = http.new()
+    local _, connect_err = httpc:connect("127.0.0.1", 9443)
+    assert.equal(nil, connect_err)
+
+    local _, ssl_err = httpc:ssl_handshake(nil, server.tunnel_hostname, true)
+    assert.equal(nil, ssl_err)
+
+    local res, request_err = httpc:request_uri("http://127.0.0.1:9080/ocsp-cache?domain=" .. server.tunnel_hostname)
+    assert.equal(nil, request_err)
+    assert.equal(200, res.status)
+
+    local data, json_err = cjson.decode(res.body)
+    assert.equal(nil, json_err)
+    assert.is_false(data["legacy_key_used"])
+    assert.equal(1, #data["keys"])
+    -- sha1 of the certificate chain, lower-case hex.
+    assert.matches("^domain:ocsp:%x+$", data["keys"][1])
+  end)
+
   describe("lua_root", function()
     it("fails with a readable error when the module cannot be located", function()
       local searchpath = package.searchpath
