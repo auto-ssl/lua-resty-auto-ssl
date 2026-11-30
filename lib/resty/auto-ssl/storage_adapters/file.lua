@@ -39,23 +39,62 @@ function _M.get(self, key)
   return content
 end
 
+local tmp_counter = 0
+
 function _M.set(self, key, value, options)
-  local file, err = io.open(file_path(self, key), "w")
+  -- Write to a sibling temp file and rename over the target: rename is atomic
+  -- within a filesystem, so a concurrent reader sees either the old or the new
+  -- content and never the empty window a truncating open would produce.
+  local path = file_path(self, key)
+  tmp_counter = tmp_counter + 1
+  local tmp_path = path .. ".tmp." .. ngx.worker.pid() .. "." .. tmp_counter
+
+  local tmp_file, err = io.open(tmp_path, "w")
   if err then
     ngx.log(ngx.ERR, "auto-ssl: failed to open file for writing: ", err)
     return false, err
   end
 
-  file:write(value)
-  file:close()
+  local written, write_err = tmp_file:write(value)
+  local closed, close_err = tmp_file:close()
+  if not written or not closed then
+    os.remove(tmp_path)
+    local failure = write_err or close_err
+    ngx.log(ngx.ERR, "auto-ssl: failed to write file: ", failure)
+    return false, failure
+  end
+
+  local renamed, rename_err = os.rename(tmp_path, path)
+  if not renamed then
+    os.remove(tmp_path)
+    ngx.log(ngx.ERR, "auto-ssl: failed to rename file into place: ", rename_err)
+    return false, rename_err
+  end
 
   if options and options["exptime"] then
-    ngx.timer.at(options["exptime"], function()
-      local _, delete_err = _M.delete(self, key)
-      if delete_err then
-        ngx.log(ngx.ERR, "auto-ssl: failed to remove file after exptime: ", delete_err)
+    local _, timer_err = ngx.timer.at(options["exptime"], function(premature)
+      if premature then
+        return
+      end
+
+      -- The key may have been written again since this timer was armed, in
+      -- which case the newer value owns the key and must survive.
+      local current_value, get_err = _M.get(self, key)
+      if get_err then
+        ngx.log(ngx.ERR, "auto-ssl: failed to read file before expiry: ", get_err)
+        return
+      end
+
+      if current_value == value then
+        local _, delete_err = _M.delete(self, key)
+        if delete_err then
+          ngx.log(ngx.ERR, "auto-ssl: failed to remove file after exptime: ", delete_err)
+        end
       end
     end)
+    if timer_err then
+      ngx.log(ngx.ERR, "auto-ssl: failed to schedule expiry timer: ", timer_err)
+    end
   end
 
   return true

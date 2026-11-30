@@ -16,14 +16,14 @@ local _M = {}
 
 _M.nginx_process = nil
 _M.nginx_error_log_tail = nil
-_M.ngrok_process = nil
-_M.ngrok_hostname = nil
+_M.tunnel_process = nil
+_M.tunnel_hostname = nil
 _M.redis_process = nil
 
 _M.root_dir = path.dirname(path.dirname(path.dirname(path.abspath(debug.getinfo(1, "S").short_src))))
 _M.dehydrated_persist_accounts_dir = _M.root_dir .. "/spec/tmp/dehydrated-accounts"
 _M.test_dir = "/tmp/resty-auto-ssl-test"
-_M.ngrok_test_dir = _M.test_dir .. "/ngrok"
+_M.tunnel_test_dir = _M.test_dir .. "/tunnel"
 _M.redis_test_dir = _M.test_dir .. "/redis"
 _M.tests_test_dir = _M.test_dir .. "/tests"
 _M.test_counter = 0
@@ -46,32 +46,57 @@ local function kill(proc)
   proc:kill(9)
 end
 
-local function start_ngrok()
-  if not _M.ngrok_hostname then
-    assert(dir.makepath(_M.ngrok_test_dir))
-    local ngrok_process, exec_err = process.exec("ngrok", { "http", "9080", "--log", _M.ngrok_test_dir .. "/ngrok.log", "--log-format", "logfmt", "--log-level", "debug" })
+local function start_tunnel()
+  if _M.tunnel_hostname then
+    return
+  end
+
+  assert(dir.makepath(_M.tunnel_test_dir))
+
+  -- localhost.run hands out an ephemeral public hostname over SSH and reports
+  -- it as a JSON event. It needs no account, and unlike ngrok's free plan its
+  -- proxy forwards ACME challenges.
+  local attempts = 3
+  local output
+  for attempt = 1, attempts do
+    local log_path = _M.tunnel_test_dir .. "/tunnel.log"
+    local tunnel_process, exec_err = process.exec("sh", {
+      "-c",
+      -- StrictHostKeyChecking=accept-new needs OpenSSH 7.6, while the
+      -- openresty1.13 image ships 7.4, so skip the known_hosts file instead.
+      "exec ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null " ..
+        "-o ExitOnForwardFailure=yes -o ServerAliveInterval=15 " ..
+        "-R 80:127.0.0.1:9080 nokey@localhost.run -- --output json > " ..
+        log_path .. " 2>&1",
+    })
     assert(not exec_err, exec_err)
-    _M.ngrok_process = ngrok_process
+    _M.tunnel_process = tunnel_process
 
-    local log = log_tail.new(_M.ngrok_test_dir .. "/ngrok.log")
-    local ok, output = log:read_until("start tunnel listen.*Hostname:[a-z0-9]+.ngrok.io")
-    if not ok then
-      print(ngrok_process:stdout())
-      print(ngrok_process:stderr())
-      local log_content, log_content_err = file.read(_M.ngrok_test_dir .. "/ngrok.log")
-      if log_content then
-        print(log_content)
-      elseif log_content_err then
-        print(log_content_err)
-      end
-
-      error("ngrok did not startup as expected")
+    local log = log_tail.new(log_path)
+    local ok
+    ok, output = log:read_until([[https://[a-z0-9-]+\.app\.lhr\.life]], nil, 30)
+    if ok then
+      break
     end
 
-    local matches, match_err = ngx.re.match(output, "Hostname:([a-z0-9]+.ngrok.io)", "jo")
-    assert(not match_err, match_err)
-    _M.ngrok_hostname = matches[1]
+    kill(tunnel_process)
+    _M.tunnel_process = nil
+    if attempt < attempts then
+      ngx.sleep(5)
+    end
   end
+
+  local matches, match_err = ngx.re.match(output or "", [[https://([a-z0-9-]+\.app\.lhr\.life)]], "jo")
+  if not matches then
+    local log_content = file.read(_M.tunnel_test_dir .. "/tunnel.log")
+    if log_content then
+      print(log_content)
+    end
+
+    error("tunnel did not startup as expected: " .. (match_err or "no hostname"))
+  end
+
+  _M.tunnel_hostname = matches[1]
 end
 
 local function start_redis()
@@ -117,8 +142,8 @@ local function exit_handler()
     kill(_M.nginx_process)
   end
 
-  if _M.ngrok_process then
-    kill(_M.ngrok_process)
+  if _M.tunnel_process then
+    kill(_M.tunnel_process)
   end
 
   if _M.redis_process then
@@ -159,7 +184,7 @@ function _M.start(options)
     _M.started_once = true
   end
 
-  start_ngrok()
+  start_tunnel()
   start_redis()
   _M.stop_sockproc()
 
@@ -195,26 +220,69 @@ function _M.start(options)
 
   assert(file.write(_M.current_test_dir .. "/nginx.conf", nginx_template(options)))
 
-  local nginx_process, err = process.exec("nginx", {
-    "-p", _M.current_test_dir,
-    "-c", _M.current_test_dir .. "/nginx.conf",
-  }, {
+  -- The previous nginx may still be releasing its ports, in which case this one
+  -- cannot bind yet and its error log only appears seconds later. Retry instead
+  -- of failing the test.
+  -- process.exec() replaces the child environment, so anything the image sets
+  -- (the arm64 MAP_32BIT shim ships as LD_PRELOAD) has to be passed on
+  -- explicitly. The pipes are non-blocking so the failure path can read them.
+  local nginx_env = {
     ["PATH"] = nginx_path,
     ["LUA_PATH"] = nginx_lua_path,
     ["LUA_CPATH"] = nginx_lua_cpath,
-  }, options["pwd"])
-  _M.nginx_process = nginx_process
+  }
 
-  _M.nginx_error_log_tail = log_tail.new(_M.current_test_dir .. "/error.log")
-  local ok, output = _M.nginx_error_log_tail:read_until("init_by_lua_block")
+  local ld_preload = os.getenv("LD_PRELOAD")
+  if ld_preload then
+    nginx_env["LD_PRELOAD"] = ld_preload
+  end
+
+  local attempts = 3
+  local ok, output
+  local exec_err
+  for attempt = 1, attempts do
+    local nginx_process
+    nginx_process, exec_err = process.exec("nginx", {
+      "-p", _M.current_test_dir,
+      "-c", _M.current_test_dir .. "/nginx.conf",
+    }, nginx_env, options["pwd"], true)
+    _M.nginx_process = nginx_process
+
+    _M.nginx_error_log_tail = log_tail.new(_M.current_test_dir .. "/error.log")
+    ok, output = _M.nginx_error_log_tail:read_until("init_by_lua_block")
+    if ok and not (output and string.match(output, "emerg")) then
+      -- init_by_lua_block runs before the worker is ready to serve requests, so
+      -- wait for init_worker to finish before handing the test a hostname.
+      local started
+      started, output = _M.nginx_error_log_tail:read_until("init_worker_by_lua_block done|emerg")
+      ok = started and not string.match(output, "emerg")
+    end
+
+    if ok then
+      break
+    end
+
+    if attempt < attempts then
+      kill(nginx_process)
+      _M.nginx_process = nil
+      ngx.sleep(1)
+    end
+  end
+
   if not ok or (output and string.match(output, "emerg")) then
-    print(nginx_process:stdout())
-    print(nginx_process:stderr())
+    -- The pipes are non-blocking, so this yields whatever nginx wrote to
+    -- stderr. Startup failures such as an unloadable Lua VM never reach the
+    -- error log at all, so it often carries the only explanation.
+    local stderr_output = _M.nginx_process and select(1, _M.nginx_process:stderr())
+    if stderr_output and stderr_output ~= "" then
+      print(stderr_output)
+    end
+
     local log_content, log_content_err = file.read(_M.current_test_dir .. "/error.log")
     if log_content then
       print(log_content)
-    elseif err then
-      print(log_content_err)
+    elseif exec_err or log_content_err then
+      print(exec_err or log_content_err)
     end
 
     local conf, conf_err = file.read(_M.current_test_dir .. "/nginx.conf")
