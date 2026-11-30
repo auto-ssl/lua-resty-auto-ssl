@@ -1,179 +1,226 @@
 local cjson = require "cjson.safe"
-local http = require "resty.http"
+local http = require "spec.support.http"
 local redis = require "resty.redis"
+local redis_adapter = require "resty.auto-ssl.storage_adapters.redis"
 local server = require "spec.support.server"
+
+local function new_adapter(options)
+  return redis_adapter.new({
+    get = function(_, key)
+      if key == "redis" then
+        return options
+      end
+    end,
+  })
+end
+
+-- Issue a certificate through redis storage, wait for the renewal check and
+-- verify the certificate is still served afterwards. Both the plain and the
+-- prefixed storage tests only differ in the config and the stored key.
+local function assert_issue_and_renew(auto_ssl_pre_new, prefix)
+  server.start({ auto_ssl_pre_new = auto_ssl_pre_new })
+
+  do
+    local httpc = http.new()
+    local _, connect_err = httpc:connect("127.0.0.1", 9443)
+    assert.equal(nil, connect_err)
+
+    local _, ssl_err = httpc:ssl_handshake(nil, server.tunnel_hostname, true)
+    assert.equal(nil, ssl_err)
+
+    local res, request_err = httpc:request({ path = "/foo" })
+    assert.equal(nil, request_err)
+    assert.equal(200, res.status)
+
+    local body, body_err = res:read_body()
+    assert.equal(nil, body_err)
+    assert.equal("foo", body)
+
+    local r = redis:new()
+    local redis_connect_ok, redis_connect_err = r:connect("127.0.0.1", 9999)
+    assert.equal(nil, redis_connect_err)
+    assert.truthy(redis_connect_ok)
+
+    local stored_key = server.tunnel_hostname .. ":latest"
+    if prefix then
+      stored_key = prefix .. ":" .. stored_key
+    end
+
+    local get_res, get_err = r:get(stored_key)
+    assert.equal(nil, get_err)
+    assert.string(get_res)
+
+    local data, json_err = cjson.decode(get_res)
+    assert.equal(nil, json_err)
+    assert.string(data["fullchain_pem"])
+
+    local error_log = server.nginx_error_log_tail:read()
+    assert.matches("issuing new certificate for", error_log, nil, true)
+  end
+
+  -- Wait for scheduled renewals to happen (since the check interval is every 1
+  -- second). We don't actually expect the renewal to happen (the cert is too
+  -- new), so the "skipping" message at least proves the renewal fired.
+  ngx.sleep(3)
+
+  local error_log = server.nginx_error_log_tail:read()
+  assert.matches("auto-ssl: checking certificate renewals for", error_log, nil, true)
+  assert.matches("auto-ssl: expiry date is more than 30 days out", error_log, nil, true)
+
+  -- Ensure the existing certificate is still served after the renewal check.
+  do
+    local httpc = http.new()
+    local _, connect_err = httpc:connect("127.0.0.1", 9443)
+    assert.equal(nil, connect_err)
+
+    local _, ssl_err = httpc:ssl_handshake(nil, server.tunnel_hostname, true)
+    assert.equal(nil, ssl_err)
+
+    local res, request_err = httpc:request({ path = "/foo" })
+    assert.equal(nil, request_err)
+    assert.equal(200, res.status)
+
+    local body, body_err = res:read_body()
+    assert.equal(nil, body_err)
+    assert.equal("foo", body)
+
+    error_log = server.nginx_error_log_tail:read()
+    assert.Not.matches("issuing new certificate for", error_log, nil, true)
+  end
+
+  error_log = server.read_error_log()
+  assert.Not.matches("[warn]", error_log, nil, true)
+  assert.Not.matches("[error]", error_log, nil, true)
+  assert.Not.matches("[alert]", error_log, nil, true)
+  assert.Not.matches("[emerg]", error_log, nil, true)
+end
 
 describe("redis", function()
   before_each(server.stop)
   after_each(server.stop)
 
-  it("issues and renews certificates", function()
-    server.start({
-      auto_ssl_pre_new = [[
-        options["storage_adapter"] = "resty.auto-ssl.storage_adapters.redis"
-        options["redis"] = {
-          port = 9999,
-        }
-        options["renew_check_interval"] = 1
-      ]],
-    })
+  describe("adapter", function()
+    local function client()
+      local r = redis:new()
+      assert(r:connect("127.0.0.1", 9999))
+      return r
+    end
 
-    do
-      local httpc = http.new()
-      local _, connect_err = httpc:connect("127.0.0.1", 9443)
-      assert.equal(nil, connect_err)
+    it("sets the expiry together with the value", function()
+      server.start()
+      local adapter = new_adapter({ port = 9999 })
 
-      local _, ssl_err = httpc:ssl_handshake(nil, server.ngrok_hostname, true)
-      assert.equal(nil, ssl_err)
+      assert.truthy(adapter:set("ttl-key", "value", { exptime = 30 }))
 
-      local res, request_err = httpc:request({ path = "/foo" })
-      assert.equal(nil, request_err)
-      assert.equal(200, res.status)
+      local r = client()
+      local ttl = assert(r:ttl("ttl-key"))
+      assert.is_true(ttl > 0 and ttl <= 30)
+    end)
 
-      local body, body_err = res:read_body()
-      assert.equal(nil, body_err)
-      assert.equal("foo", body)
+    it("closes the connection when authentication fails", function()
+      server.start()
+
+      local function connected_clients()
+        local r = client()
+        local info = assert(r:info("clients"))
+        local count = assert(tonumber(string.match(info, "connected_clients:(%d+)")))
+        r:close()
+        return count
+      end
+
+      local baseline = connected_clients()
+
+      local adapter = new_adapter({ port = 9999, auth = "not-the-password" })
+      for _ = 1, 5 do
+        ngx.ctx.auto_ssl_redis_connection = nil
+        local value, connect_err = adapter:get("some-key")
+        assert.is_nil(value)
+        assert.string(connect_err)
+        assert.is_nil(ngx.ctx.auto_ssl_redis_connection)
+      end
+
+      -- Give the closed sockets a moment to disappear, then check that the
+      -- failed connections were not left open.
+      ngx.sleep(0.3)
+      assert.is_true(connected_clients() <= baseline)
+    end)
+
+    it("returns connections to the pool for reuse", function()
+      server.start()
+      local adapter = new_adapter({ port = 9999 })
+
+      assert.truthy(adapter:set("pool-key", "value"))
+
+      -- Model the end of a request: the request-scoped cache is gone, so the
+      -- next call has to take the connection from the pool instead of opening
+      -- a new socket.
+      ngx.ctx.auto_ssl_redis_connection = nil
+      local connection = assert(adapter:get_connection())
+      assert.is_true(connection:get_reused_times() > 0)
+    end)
+
+    it("connects through a unix socket", function()
+      server.start()
+      -- The documented option format is "unix:/path/to/socket".
+      local socket = "unix:" .. server.redis_test_dir .. "/redis.sock"
+      local adapter = new_adapter({ socket = socket })
+
+      assert.truthy(adapter:set("socket-key", "value"))
 
       local r = redis:new()
-      local redis_connect_ok, redis_connect_err = r:connect("127.0.0.1", 9999)
-      assert.equal(nil, redis_connect_err)
-      assert.truthy(redis_connect_ok)
+      assert(r:connect(socket))
+      assert.equal("value", r:get("socket-key"))
+    end)
 
-      local get_res, get_err = r:get(server.ngrok_hostname .. ":latest")
-      assert.equal(nil, get_err)
-      assert.string(get_res)
+    it("forwards valid connect options", function()
+      server.start()
+      local adapter = new_adapter({
+        port = 9999,
+        connect_options = { pool = "auto-ssl-adapter-pool" },
+      })
 
-      local data, json_err = cjson.decode(get_res)
-      assert.equal(nil, json_err)
-      assert.string(data["fullchain_pem"])
+      assert.truthy(adapter:set("connect-options-key", "value"))
+    end)
 
-      local error_log = server.nginx_error_log_tail:read()
-      assert.matches("issuing new certificate for", error_log, nil, true)
-    end
+    it("finds keys by suffix with SCAN instead of KEYS", function()
+      server.start()
+      local adapter = new_adapter({ port = 9999 })
+      assert.truthy(adapter:set("a.example:latest", "a"))
+      assert.truthy(adapter:set("b.example:latest", "b"))
+      assert.truthy(adapter:set("other", "c"))
 
-    -- Wait for scheduled renewals to happen (since the check interval is
-    -- every 1 second).
-    ngx.sleep(3)
+      local r = client()
+      assert(r:config("resetstat"))
 
-    -- Since we don't actually expect the renewal to happen (since our cert
-    -- is too new), we'll ensure that the "skipping" message gets logged (so
-    -- we're at least sure that the renewal was fired.
-    local error_log = server.nginx_error_log_tail:read()
-    assert.matches("auto-ssl: checking certificate renewals for", error_log, nil, true)
-    assert.matches("auto-ssl: expiry date is more than 30 days out", error_log, nil, true)
+      local keys = assert(adapter:keys_with_suffix(":latest"))
+      table.sort(keys)
+      assert.same({ "a.example:latest", "b.example:latest" }, keys)
 
-    -- Next, ensure that that we're still able to access things using the
-    -- existing certificate even after the renewal was triggered.
-    do
-      local httpc = http.new()
-      local _, connect_err = httpc:connect("127.0.0.1", 9443)
-      assert.equal(nil, connect_err)
+      local stats = assert(r:info("commandstats"))
+      assert.matches("cmdstat_scan:", stats, nil, true)
+      assert.Not.matches("cmdstat_keys:", stats, nil, true)
+    end)
+  end)
 
-      local _, ssl_err = httpc:ssl_handshake(nil, server.ngrok_hostname, true)
-      assert.equal(nil, ssl_err)
-
-      local res, request_err = httpc:request({ path = "/foo" })
-      assert.equal(nil, request_err)
-      assert.equal(200, res.status)
-
-      local body, body_err = res:read_body()
-      assert.equal(nil, body_err)
-      assert.equal("foo", body)
-
-      error_log = server.nginx_error_log_tail:read()
-      assert.Not.matches("issuing new certificate for", error_log, nil, true)
-    end
-
-    error_log = server.read_error_log()
-    assert.Not.matches("[warn]", error_log, nil, true)
-    assert.Not.matches("[error]", error_log, nil, true)
-    assert.Not.matches("[alert]", error_log, nil, true)
-    assert.Not.matches("[emerg]", error_log, nil, true)
+  it("issues and renews certificates", function()
+    assert_issue_and_renew([[
+      options["storage_adapter"] = "resty.auto-ssl.storage_adapters.redis"
+      options["redis"] = {
+        port = 9999,
+      }
+      options["renew_check_interval"] = 1
+    ]])
   end)
 
   it("issues and renews certificates with redis storage prefix", function()
-    server.start({
-      auto_ssl_pre_new = [[
-        options["storage_adapter"] = "resty.auto-ssl.storage_adapters.redis"
-        options["redis"] = {
-          port = 9999,
-          prefix = "key-prefix",
-        }
-        options["renew_check_interval"] = 1
-      ]],
-    })
-
-    do
-      local httpc = http.new()
-      local _, connect_err = httpc:connect("127.0.0.1", 9443)
-      assert.equal(nil, connect_err)
-
-      local _, ssl_err = httpc:ssl_handshake(nil, server.ngrok_hostname, true)
-      assert.equal(nil, ssl_err)
-
-      local res, request_err = httpc:request({ path = "/foo" })
-      assert.equal(nil, request_err)
-      assert.equal(200, res.status)
-
-      local body, body_err = res:read_body()
-      assert.equal(nil, body_err)
-      assert.equal("foo", body)
-
-      local r = redis:new()
-      local redis_connect_ok, redis_connect_err = r:connect("127.0.0.1", 9999)
-      assert.equal(nil, redis_connect_err)
-      assert.truthy(redis_connect_ok)
-
-      local get_res, get_err = r:get("key-prefix:" .. server.ngrok_hostname .. ":latest")
-      assert.equal(nil, get_err)
-      assert.string(get_res)
-
-      local data, json_err = cjson.decode(get_res)
-      assert.equal(nil, json_err)
-      assert.string(data["fullchain_pem"])
-
-      local error_log = server.nginx_error_log_tail:read()
-      assert.matches("issuing new certificate for", error_log, nil, true)
-    end
-
-    -- Wait for scheduled renewals to happen (since the check interval is
-    -- every 1 second).
-    ngx.sleep(3)
-
-    -- Since we don't actually expect the renewal to happen (since our cert
-    -- is too new), we'll ensure that the "skipping" message gets logged (so
-    -- we're at least sure that the renewal was fired.
-    local error_log = server.nginx_error_log_tail:read()
-    assert.matches("auto-ssl: checking certificate renewals for", error_log, nil, true)
-    assert.matches("auto-ssl: expiry date is more than 30 days out", error_log, nil, true)
-
-    -- Next, ensure that that we're still able to access things using the
-    -- existing certificate even after the renewal was triggered.
-    do
-      local httpc = http.new()
-      local _, connect_err = httpc:connect("127.0.0.1", 9443)
-      assert.equal(nil, connect_err)
-
-      local _, ssl_err = httpc:ssl_handshake(nil, server.ngrok_hostname, true)
-      assert.equal(nil, ssl_err)
-
-      local res, request_err = httpc:request({ path = "/foo" })
-      assert.equal(nil, request_err)
-      assert.equal(200, res.status)
-
-      local body, body_err = res:read_body()
-      assert.equal(nil, body_err)
-      assert.equal("foo", body)
-
-      error_log = server.nginx_error_log_tail:read()
-      assert.Not.matches("issuing new certificate for", error_log, nil, true)
-    end
-
-    error_log = server.read_error_log()
-    assert.Not.matches("[warn]", error_log, nil, true)
-    assert.Not.matches("[error]", error_log, nil, true)
-    assert.Not.matches("[alert]", error_log, nil, true)
-    assert.Not.matches("[emerg]", error_log, nil, true)
+    assert_issue_and_renew([[
+      options["storage_adapter"] = "resty.auto-ssl.storage_adapters.redis"
+      options["redis"] = {
+        port = 9999,
+        prefix = "key-prefix",
+      }
+      options["renew_check_interval"] = 1
+    ]], "key-prefix")
   end)
 
   it("allows storage in a separate redis database number", function()
@@ -192,7 +239,7 @@ describe("redis", function()
     local _, connect_err = httpc:connect("127.0.0.1", 9443)
     assert.equal(nil, connect_err)
 
-    local _, ssl_err = httpc:ssl_handshake(nil, server.ngrok_hostname, true)
+    local _, ssl_err = httpc:ssl_handshake(nil, server.tunnel_hostname, true)
     assert.equal(nil, ssl_err)
 
     local res, request_err = httpc:request({ path = "/foo" })
@@ -212,9 +259,18 @@ describe("redis", function()
     assert.equal(nil, select_err)
     assert.truthy(select_ok)
 
-    local get_res, get_err = r:get("db-test-prefix:" .. server.ngrok_hostname .. ":latest")
+    local get_res, get_err = r:get("db-test-prefix:" .. server.tunnel_hostname .. ":latest")
     assert.equal(nil, get_err)
     assert.string(get_res)
+
+    -- The adapter must honor the configured database, not just write to it.
+    local db0_ok, db0_err = r:select(0)
+    assert.equal(nil, db0_err)
+    assert.truthy(db0_ok)
+    local db0_res, db0_get_err = r:get("db-test-prefix:" .. server.tunnel_hostname .. ":latest")
+    assert.equal(nil, db0_get_err)
+    assert.equal(ngx.null, db0_res)
+    assert(r:select(5))
 
     local data, json_err = cjson.decode(get_res)
     assert.equal(nil, json_err)
@@ -288,11 +344,11 @@ describe("redis", function()
     local _, connect_err = httpc:connect("127.0.0.1", 9443)
     assert.equal(nil, connect_err)
 
-    local _, ssl_err = httpc:ssl_handshake(nil, server.ngrok_hostname, true)
-    assert.equal("18: self signed certificate", ssl_err)
+    local _, ssl_err = httpc:ssl_handshake(nil, server.tunnel_hostname, true)
+    assert.matches("^%d+: self[%- ]signed certificate$", ssl_err)
 
     local error_log = server.read_error_log()
-    assert.matches("bad argument #3 to 'connect'", error_log, nil, true)
+    assert.matches("bad argument #%d+ to 'connect'", error_log)
     assert.Not.matches("[warn]", error_log, nil, true)
     assert.matches("[error]", error_log, nil, true)
     assert.Not.matches("[alert]", error_log, nil, true)

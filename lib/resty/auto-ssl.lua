@@ -10,16 +10,28 @@ require "resty.core"
 local _M = {}
 
 local current_file_path = package.searchpath("resty.auto-ssl", package.path)
-_M.lua_root = string.match(current_file_path, "(.*)/.*/.*/.*/.*/.*")
+if not current_file_path then
+  error("unable to locate resty.auto-ssl on package.path", 0)
+end
+
+_M.lua_root = string.match(current_file_path, "^(.*)/[^/]+/[^/]+/[^/]+/[^/]+/[^/]+$")
+if not _M.lua_root then
+  error("unable to determine lua_root of resty.auto-ssl from " .. current_file_path, 0)
+end
+
 if string.sub(_M.lua_root, 1, 2) == "./" then
   local lfs = require "lfs"
   _M.lua_root = lfs.currentdir() .. string.sub(_M.lua_root, 2, -1)
 end
 
 function _M.new(options)
-  if not options then
-    options = {}
+  -- Copy the caller's table: the defaults below must not be written back into
+  -- it, or a second instance built from the same table would inherit them.
+  local copied = {}
+  for key, value in pairs(options or {}) do
+    copied[key] = value
   end
+  options = copied
 
   if not options["dir"] then
     options["dir"] = "/etc/resty-auto-ssl"
