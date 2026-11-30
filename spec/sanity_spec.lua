@@ -455,7 +455,7 @@ describe("sanity", function()
 
       local error_log = server.nginx_error_log_tail:read()
       assert.matches("auto-ssl: issuing new certificate for", error_log, nil, true)
-      assert.matches("auto-ssl: failed to open file for writing:", error_log, nil, true)
+      assert.matches("auto-ssl: failed to rename file into place:", error_log, nil, true)
       assert.matches("auto-ssl: failed to set cert", error_log, nil, true)
       assert.matches("auto-ssl: dehydrated failed", error_log, nil, true)
       assert.matches("auto-ssl: issuing new certificate failed", error_log, nil, true)

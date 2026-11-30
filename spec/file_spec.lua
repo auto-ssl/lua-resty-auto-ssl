@@ -1,11 +1,115 @@
 local cjson = require "cjson.safe"
 local file = require "pl.file"
+local pl_dir = require "pl.dir"
+local file_adapter = require "resty.auto-ssl.storage_adapters.file"
 local http = require "resty.http"
 local server = require "spec.support.server"
+
+local function new_adapter(dir)
+  return file_adapter.new({
+    get = function(_, key)
+      if key == "dir" then
+        return dir
+      end
+    end,
+  })
+end
 
 describe("file", function()
   before_each(server.stop)
   after_each(server.stop)
+
+  describe("adapter", function()
+    local dir
+
+    before_each(function()
+      dir = server.test_dir .. "/adapter"
+      assert(pl_dir.makepath(dir))
+    end)
+
+    it("never exposes an empty certificate file to a concurrent reader", function()
+      local adapter = new_adapter(dir)
+      adapter:setup_worker()
+      assert.is_true(adapter:set("key", "complete-value"))
+
+      -- Pause the writer between the truncating open and the write to model a
+      -- reader that gets scheduled in between.
+      local real_open = io.open
+      local yielded = false
+      io.open = function(path, mode)
+        local opened, err = real_open(path, mode)
+        if mode == "w" and not yielded then
+          yielded = true
+          coroutine.yield()
+        end
+        return opened, err
+      end
+
+      local writer = coroutine.create(function()
+        adapter:set("key", "new-value")
+      end)
+      assert.is_true(coroutine.resume(writer))
+      io.open = real_open
+
+      assert.equal("complete-value", adapter:get("key"))
+
+      assert.is_true(coroutine.resume(writer))
+      assert.equal("new-value", adapter:get("key"))
+    end)
+
+    it("logs and does not block when ngx.timer.at fails", function()
+      local adapter = new_adapter(dir)
+      adapter:setup_worker()
+      local real_timer_at = ngx.timer.at
+      local real_log = ngx.log
+      local logged = {}
+
+      ngx.timer.at = function() return nil, "no timers" end
+      ngx.log = function(_, ...)
+        table.insert(logged, table.concat({ ... }))
+      end
+
+      local ok = adapter:set("key", "value", { exptime = 30 })
+
+      ngx.timer.at = real_timer_at
+      ngx.log = real_log
+
+      assert.is_true(ok)
+      assert.matches("failed to schedule expiry timer", table.concat(logged, "\n"), nil, true)
+    end)
+
+    it("does not delete a lock value that was re-armed before the timer fired", function()
+      local adapter = new_adapter(dir)
+      adapter:setup_worker()
+      local real_timer_at = ngx.timer.at
+      local timers = {}
+
+      ngx.timer.at = function(_, callback)
+        table.insert(timers, callback)
+        return true
+      end
+
+      adapter:set("key", "v1", { exptime = 30 })
+      adapter:set("key", "v2", { exptime = 300 })
+
+      ngx.timer.at = real_timer_at
+
+      assert.equal(2, #timers)
+      timers[1](false)
+      assert.equal("v2", adapter:get("key"))
+    end)
+
+    it("treats a lock that already expired as unlocked", function()
+      local storage = require("resty.auto-ssl.storage").new({
+        adapter = new_adapter(dir),
+        json_adapter = {},
+      })
+
+      local released, err = storage:issue_cert_unlock("example.com", "stale-lock-value")
+      assert.equal(nil, err)
+      assert.is_true(released)
+    end)
+  end)
 
   it("issues and renews certificates", function()
     server.start({

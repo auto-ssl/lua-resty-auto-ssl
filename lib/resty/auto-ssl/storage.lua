@@ -123,12 +123,16 @@ function _M.issue_cert_unlock(self, domain, lock_rand_value)
 
   -- Remove the existing lock if it matches the expected value.
   local current_value, err = self.adapter:get(key)
-  if lock_rand_value == current_value then
-    return self.adapter:delete(key)
-  elseif current_value then
-    return false, "lock does not match expected value"
-  else
+  if err then
     return false, err
+  elseif not current_value then
+    -- Already gone, e.g. the expiry timer fired while the caller held it. That
+    -- is the state unlocking wants, so it counts as success.
+    return true
+  elseif lock_rand_value == current_value then
+    return self.adapter:delete(key)
+  else
+    return false, "lock does not match expected value"
   end
 end
 
