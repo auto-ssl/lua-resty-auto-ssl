@@ -1,5 +1,6 @@
 local cjson = require "cjson.safe"
 local dir = require "pl.dir"
+local file = require "pl.file"
 local http = require "resty.http"
 local pl_utils = require "pl.utils"
 local server = require "spec.support.server"
@@ -642,6 +643,88 @@ describe("sanity", function()
     assert.equal(1, #data["keys"])
     -- sha1 of the certificate chain, lower-case hex.
     assert.matches("^domain:ocsp:%x+$", data["keys"][1])
+  end)
+
+  describe("startup", function()
+    it("seeds math.random when no random data is available", function()
+      local resty_random = require "resty.random"
+      local original_bytes = resty_random.bytes
+      resty_random.bytes = function() return nil end
+
+      package.loaded["resty.auto-ssl.utils.random_seed"] = nil
+      local ok, err = pcall(require, "resty.auto-ssl.utils.random_seed")
+
+      resty_random.bytes = original_bytes
+      package.loaded["resty.auto-ssl.utils.random_seed"] = nil
+
+      assert.is_true(ok, tostring(err))
+    end)
+
+    it("does not write the defaults into the options table it is given", function()
+      local auto_ssl = require "resty.auto-ssl"
+      local options = {}
+
+      local first = auto_ssl.new(options)
+      local keys = {}
+      for key in pairs(options) do
+        keys[#keys + 1] = key
+      end
+      assert.same({}, keys)
+      assert.equal("/etc/resty-auto-ssl", first:get("dir"))
+
+      -- The same (still empty) table has to remain usable for a second
+      -- instance, with the defaults applied again.
+      local second = auto_ssl.new(options)
+      assert.equal(86400, second:get("renew_check_interval"))
+    end)
+
+    it("quotes the values written to the dehydrated config", function()
+      server.start({
+        auto_ssl_pre_new = [[
+          options["ca"] = "/tmp/some dir with spaces/ca.pem"
+        ]],
+      })
+
+      local config = assert(file.read(server.current_test_dir .. "/auto-ssl/letsencrypt/config"))
+      -- Plain find: Lua's `^`/`$` anchors do not span lines and the file ends
+      -- with a newline.
+      assert.is_truthy(config:find("\nCA='/tmp/some dir with spaces/ca.pem'\n", 1, true))
+      assert.is_truthy(config:find("\nCONFIG_D='", 1, true))
+    end)
+
+    it("logs a clear error when there is no storage adapter", function()
+      server.start()
+      local init_worker = require "resty.auto-ssl.init_worker"
+
+      local instance = {
+        storage = {},
+        get = function(_, key)
+          if key == "dir" then
+            return server.current_test_dir .. "/auto-ssl"
+          elseif key == "renew_check_interval" then
+            return 3600
+          end
+        end,
+      }
+
+      -- init_worker runs in this worker, so its log lines go to the runner's
+      -- error log, not the test server's; capture them off ngx.log instead.
+      local original_log = ngx.log
+      local lines = {}
+      ngx.log = function(_, ...)
+        local parts = {}
+        for i = 1, select("#", ...) do
+          parts[i] = tostring((select(i, ...)))
+        end
+        lines[#lines + 1] = table.concat(parts)
+      end
+
+      local ok, err = pcall(init_worker, instance)
+      ngx.log = original_log
+
+      assert.is_true(ok, err)
+      assert.matches("auto-ssl: no usable storage adapter", table.concat(lines, "\n"), nil, true)
+    end)
   end)
 
   describe("lets_encrypt provider", function()

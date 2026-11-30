@@ -23,6 +23,19 @@ local function check_dependencies()
   end
 end
 
+-- Quote a value for the dehydrated config file, which is sourced by bash.
+local function quote_shell(value)
+  return "'" .. (string.gsub(value, "'", "'\\''")) .. "'"
+end
+
+local function write_config_line(file, line)
+  local ok, write_err = file:write(line)
+  if not ok then
+    ngx.log(ngx.ERR, "auto-ssl: failed to write letsencrypt config: ", write_err)
+  end
+  return ok
+end
+
 -- Generate a secret token used for the dehydrated bash hook script to
 -- communicate with the internal HTTP API hook server.
 --
@@ -40,7 +53,20 @@ local function generate_hook_sever_secret()
 
   -- Generate the secret token.
   local random = resty_random.bytes(32)
-  local _, set_err = ngx.shared.auto_ssl_settings:safe_set("hook_server:secret", str.to_hex(random))
+  if not random then
+    -- Without a secret the hook server is unusable (it fails closed), so
+    -- anything distinguishable is better than none.
+    ngx.log(ngx.WARN, "auto-ssl: could not generate secure random data for the hook server secret, falling back to time and pid")
+    random = ngx.md5(tostring(os.time()) .. "-" .. tostring(ngx.worker.pid()) .. "-" .. tostring(math.random()))
+  end
+
+  local hex_secret = str.to_hex(random)
+  if not hex_secret then
+    ngx.log(ngx.ERR, "auto-ssl: failed to hex-encode the hook server secret")
+    return
+  end
+
+  local _, set_err = ngx.shared.auto_ssl_settings:safe_set("hook_server:secret", hex_secret)
   if set_err then
     ngx.log(ngx.ERR, "auto-ssl: failed to set shdict for hook_server:secret: ", set_err)
   end
@@ -75,20 +101,23 @@ local function generate_config(auto_ssl_instance)
 
   local file, err = io.open(base_dir .. "/letsencrypt/config", "w")
   if err then
-    ngx.log(ngx.ERR, "auto-ssl: failed to open letsencrypt config file")
+    ngx.log(ngx.ERR, "auto-ssl: failed to open letsencrypt config file: ", err)
   else
-    file:write('# This file will be overwritten by resty-auto-ssl.\n')
-    file:write('# Place any customizations in ' .. base_dir .. '/letsencrypt/conf.d/*.sh\n\n')
-    file:write('CONFIG_D="' .. base_dir .. '/letsencrypt/conf.d"\n')
-    file:write('LOCKFILE="' .. base_dir .. '/letsencrypt/locks/lock"\n')
-    file:write('WELLKNOWN="' .. base_dir .. '/letsencrypt/.acme-challenges"\n')
+    write_config_line(file, '# This file will be overwritten by resty-auto-ssl.\n')
+    write_config_line(file, '# Place any customizations in ' .. base_dir .. '/letsencrypt/conf.d/*.sh\n\n')
+    write_config_line(file, 'CONFIG_D=' .. quote_shell(base_dir .. '/letsencrypt/conf.d') .. '\n')
+    write_config_line(file, 'LOCKFILE=' .. quote_shell(base_dir .. '/letsencrypt/locks/lock') .. '\n')
+    write_config_line(file, 'WELLKNOWN=' .. quote_shell(base_dir .. '/letsencrypt/.acme-challenges') .. '\n')
 
     local ca = auto_ssl_instance:get("ca")
     if ca then
-      file:write('CA="' .. ca .. '"\n')
+      write_config_line(file, 'CA=' .. quote_shell(ca) .. '\n')
     end
 
-    file:close()
+    local close_ok, close_err = file:close()
+    if not close_ok then
+      ngx.log(ngx.ERR, "auto-ssl: failed to close letsencrypt config file: ", close_err)
+    end
   end
 end
 
