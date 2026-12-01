@@ -1,5 +1,5 @@
 # Digest-pinned so a re-tagged base image cannot change what we build.
-FROM openresty/openresty:1.31.9.1-noble@sha256:d4564b49b837a4fd633f9131ebbf6d800e28fd6cc5a6594cb903bc42472d8349
+FROM openresty/openresty:1.31.9.1-resolute@sha256:65f35c34fffa9b1198b9725d3c48cd1b3362d1a978241d31809eae219719aeba
 
 ENV DEBIAN_FRONTEND=noninteractive
 
