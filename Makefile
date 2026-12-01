@@ -116,7 +116,7 @@ test:
 	# lua-resty-http logs a warning on every connection when resty.openssl is
 	# missing, and the suite asserts warning-free logs. OpenResty bundles it since
 	# 1.21, so only the older images need it from the server tree.
-	resty -e 'require "resty.openssl.x509.chain"' >/dev/null 2>&1 || luarocks --tree=$(SERVER_LUAROCKS) install lua-resty-openssl 0.7.3-1
+	resty -e 'require "resty.openssl.x509.chain"' >/dev/null 2>&1 || luarocks --tree=$(SERVER_LUAROCKS) install lua-resty-openssl 1.10.0-1
 	$(LUAROCKS_ENV) busted ./spec
 
 release:
