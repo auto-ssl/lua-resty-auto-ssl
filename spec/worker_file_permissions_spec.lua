@@ -1,4 +1,4 @@
-local http = require "resty.http"
+local http = require "spec.support.http"
 local server = require "spec.support.server"
 local shell_blocking = require "shell-games"
 
@@ -15,7 +15,7 @@ describe("worker file permissions", function()
     local _, connect_err = httpc:connect("127.0.0.1", 9443)
     assert.equal(nil, connect_err)
 
-    local _, ssl_err = httpc:ssl_handshake(nil, server.ngrok_hostname, true)
+    local _, ssl_err = httpc:ssl_handshake(nil, server.tunnel_hostname, true)
     assert.equal(nil, ssl_err)
 
     local res, request_err = httpc:request({ path = "/foo" })
@@ -39,7 +39,7 @@ describe("worker file permissions", function()
     assert.same({
       "./ nobody root 755 d",
       "./letsencrypt root root 777 d",
-      "./letsencrypt/.acme-challenges " .. server.nobody_user .. " " .. server.nobody_group .. " 755 d",
+      "./letsencrypt/.acme-challenges " .. server.nobody_user .. " " .. server.nobody_group .. " 777 d",
       "./letsencrypt/accounts " .. server.nobody_user .. " " .. server.nobody_group .. " 700 d",
       "./letsencrypt/accounts/aHR0cHM6Ly9hY21lLXN0YWdpbmctdjAyLmFwaS5sZXRzZW5jcnlwdC5vcmcvZGlyZWN0b3J5Cg " .. server.nobody_user .. " " .. server.nobody_group .. " 700 d",
       "./letsencrypt/accounts/aHR0cHM6Ly9hY21lLXN0YWdpbmctdjAyLmFwaS5sZXRzZW5jcnlwdC5vcmcvZGlyZWN0b3J5Cg/account_id.json " .. server.nobody_user .. " " .. server.nobody_group .. " 600 f",
@@ -49,10 +49,10 @@ describe("worker file permissions", function()
       "./letsencrypt/chains " .. server.nobody_user .. " " .. server.nobody_group .. " 700 d",
       "./letsencrypt/conf.d root root 755 d",
       "./letsencrypt/config root root 644 f",
-      "./letsencrypt/locks " .. server.nobody_user .. " " .. server.nobody_group .. " 755 d",
+      "./letsencrypt/locks " .. server.nobody_user .. " " .. server.nobody_group .. " 777 d",
       "./storage " .. server.nobody_user .. " " .. server.nobody_group .. " 755 d",
       "./storage/file " .. server.nobody_user .. " " .. server.nobody_group .. " 700 d",
-      "./storage/file/" .. ngx.escape_uri(server.ngrok_hostname .. ":latest") .. " " .. server.nobody_user .. " " .. server.nobody_group .. " 644 f",
+      "./storage/file/" .. ngx.escape_uri(server.tunnel_hostname .. ":latest") .. " " .. server.nobody_user .. " " .. server.nobody_group .. " 644 f",
       "./tmp root root 777 d",
     }, lines)
   end)

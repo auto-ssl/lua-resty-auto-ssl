@@ -38,7 +38,8 @@ Used in production (but the internal APIs might still be in flux).
 Requirements:
 
 - [OpenResty](http://openresty.org/#Download) 1.9.7.2 or higher
-  - **Recommended:** OpenResty 1.15.8.1 or higher is recommended for best performance and stability.
+  - **Tested:** the suite runs against OpenResty 1.31.9.1 on Rocky Linux, Alpine and Ubuntu, under both LuaJIT and PUC Lua 5.1.
+  - **Recommended:** OpenResty 1.15.8.1 or higher; older builds cannot restore the configured fallback certificate after a failed install.
   - Or nginx patched with [ssl_cert_cb_yield](https://github.com/openresty/openresty/blob/v1.11.2.2/patches/nginx-1.11.2-ssl_cert_cb_yield.patch) and built with [ngx_lua](https://github.com/openresty/lua-nginx-module#installation) 0.10.0 or higher
 - OpenSSL 1.0.2e or higher
 - [LuaRocks](http://openresty.org/#UsingLuaRocks)
@@ -168,6 +169,8 @@ The callback function's arguments are:
 - `renewal`: Boolean value indicating whether this function is being called during certificate renewal or not. When `true`, the `ssl_options` argument will not be present.
 
 When using the Redis storage adapter, you can access the current Redis connection inside the `allow_domain` callback by accessing `auto_ssl.storage.adapter:get_connection()`.
+
+Note that a successfully served certificate is cached in memory in DER form for one hour, and that cache lookup happens *before* `allow_domain` is consulted. Removing a domain from the allowed set therefore only takes effect once its cached entry is gone: for one hour, or immediately after its next renewal (renewals invalidate the cache).
 
 *Example:*
 

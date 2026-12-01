@@ -1,4 +1,5 @@
-FROM openresty/openresty:1.15.8.2-1-alpine-fat
+# Digest-pinned so a re-tagged base image cannot change what we build.
+FROM openresty/openresty:1.31.9.1-1-alpine-fat@sha256:525a55b24a31ac0e523d92e01beb1f9229161ea9b564a3ea18997c3431fffb61
 
 RUN mkdir /app
 WORKDIR /app
@@ -17,28 +18,42 @@ RUN apk add --no-cache \
   make
 
 # Test dependencies
+# The ACME http-01 tests need a publicly reachable tunnel. localhost.run is
+# keyless and forwards ACME challenges (ngrok's free plan does not; cloudflared
+# quick tunnels are rate limited per IP).
 RUN apk add --no-cache \
     findutils \
     gcc \
     git \
     lsof \
-    lua \
+    lua5.1 \
+    lua5.1-dev \
+    musl-dev \
+    openssh-client \
     procps \
     redis \
     sudo \
     tzdata \
-    wget && \
-  curl -fsSL -o /tmp/ngrok.tar.gz https://bin.equinox.io/a/naDTyS8Kyxv/ngrok-2.3.34-linux-386.tar.gz && \
-  tar -xvf /tmp/ngrok.tar.gz -C /usr/local/bin/ && \
-  rm -f /tmp/ngrok.tar.gz && \
-  chmod +x /usr/local/bin/ngrok
+    wget
+
+# The luarocks.org manifest has grown past LuaJIT's 65536 constants per
+# function limit, so run luarocks against PUC Lua 5.1 instead of the bundled
+# LuaJIT (rock modules are still loaded by LuaJIT at test time).
+RUN sed -i '1s|.*|#!/usr/bin/lua5.1|' /usr/local/openresty/luajit/bin/luarocks && \
+  printf '%s\n' \
+    '#!/bin/sh' \
+    'LUA_PATH="/usr/local/openresty/luajit/share/lua/5.1/?.lua;/usr/local/openresty/luajit/share/lua/5.1/?/init.lua;${LUA_PATH:-};;"' \
+    'export LUA_PATH' \
+    'exec /usr/local/openresty/luajit/bin/luarocks "$@" --lua-dir=/usr --lua-version=5.1' \
+    > /usr/local/bin/luarocks && \
+  chmod +x /usr/local/bin/luarocks
 
 COPY Makefile /app/Makefile
 RUN make install-test-deps
 
+# The Makefile scopes LUA_PATH/LUA_CPATH to the commands that need the test
+# rock tree, so `luarocks make` still deploys the module into the server tree.
 ENV PATH="/tmp/resty-auto-ssl-test-luarocks/bin:${PATH}"
-ENV LUA_PATH="/tmp/resty-auto-ssl-test-luarocks/share/lua/5.1/?.lua;/tmp/resty-auto-ssl-test-luarocks/share/lua/5.1/?/init.lua;${LUA_PATH}"
-ENV LUA_CPATH="/tmp/resty-auto-ssl-test-luarocks/lib/lua/5.1/?.so;${LUA_CPATH}"
 
 COPY . /app
 

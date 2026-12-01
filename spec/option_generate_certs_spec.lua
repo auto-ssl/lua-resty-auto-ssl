@@ -1,4 +1,4 @@
-local http = require "resty.http"
+local http = require "spec.support.http"
 local server = require "spec.support.server"
 
 describe("option generate_certs", function()
@@ -31,8 +31,8 @@ describe("option generate_certs", function()
       local _, connect_err = httpc:connect("127.0.0.1", 9444)
       assert.equal(nil, connect_err)
 
-      local _, ssl_err = httpc:ssl_handshake(nil, server.ngrok_hostname, true)
-      assert.equal("18: self signed certificate", ssl_err)
+      local _, ssl_err = httpc:ssl_handshake(nil, server.tunnel_hostname, true)
+      assert.matches("^%d+: self[%- ]signed certificate$", ssl_err)
     end
 
     -- Reconnect and try again with ssl verification disabled.
@@ -40,7 +40,7 @@ describe("option generate_certs", function()
       local _, connect_err = httpc:connect("127.0.0.1", 9444)
       assert.equal(nil, connect_err)
 
-      local _, ssl_err = httpc:ssl_handshake(nil, server.ngrok_hostname, false)
+      local _, ssl_err = httpc:ssl_handshake(nil, server.tunnel_hostname, false)
       assert.equal(nil, ssl_err)
 
       local res, request_err = httpc:request({ path = "/foo" })
@@ -59,7 +59,7 @@ describe("option generate_certs", function()
       local _, connect_err = httpc:connect("127.0.0.1", 9443)
       assert.equal(nil, connect_err)
 
-      local _, ssl_err = httpc:ssl_handshake(nil, server.ngrok_hostname, true)
+      local _, ssl_err = httpc:ssl_handshake(nil, server.tunnel_hostname, true)
       assert.equal(nil, ssl_err)
 
       local res, request_err = httpc:request({ path = "/foo" })
@@ -78,7 +78,7 @@ describe("option generate_certs", function()
       local _, connect_err = httpc:connect("127.0.0.1", 9444)
       assert.equal(nil, connect_err)
 
-      local _, ssl_err = httpc:ssl_handshake(nil, server.ngrok_hostname, true)
+      local _, ssl_err = httpc:ssl_handshake(nil, server.tunnel_hostname, true)
       assert.equal(nil, ssl_err)
 
       local res, request_err = httpc:request({ path = "/foo" })
@@ -91,7 +91,7 @@ describe("option generate_certs", function()
     end
 
     local error_log = server.read_error_log()
-    assert.matches("using fallback - did not issue certificate, because the generate_certs setting is false", error_log, nil, true)
+    assert.matches("auto-ssl: could not get certificate for " .. server.tunnel_hostname .. " - using fallback - did not issue certificate, because the generate_certs setting is false", error_log, nil, true)
     assert.matches("auto-ssl: issuing new certificate for", error_log, nil, true)
     assert.Not.matches("[warn]", error_log, nil, true)
     assert.Not.matches("[alert]", error_log, nil, true)

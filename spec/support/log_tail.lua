@@ -9,8 +9,12 @@ function _M.read(self)
   local file = io.open(self.path, "r")
   if file then
     file:seek("set", self.pos)
-    output = file:read("*all")
+    local chunk = file:read("*all")
     self.pos = file:seek("cur")
+    -- Without the close this leaks one descriptor per poll, and read_until
+    -- polls every half second for the whole timeout.
+    file:close()
+    output = chunk
   end
 
   return output
@@ -35,7 +39,9 @@ function _M.read_until(self, regex, regex_options, timeout)
     if output_chunk then
       output = (output or "") .. output_chunk
 
-      local match, err = ngx.re.match(output_chunk, regex, regex_options)
+      -- Match the accumulated output: a line that is written in two pieces
+      -- (very common for the error log) is otherwise never matched.
+      local match, err = ngx.re.match(output, regex, regex_options)
       assert(not err, err)
       if match then
         match_found = true
