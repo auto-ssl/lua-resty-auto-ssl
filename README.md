@@ -169,6 +169,8 @@ The callback function's arguments are:
 
 When using the Redis storage adapter, you can access the current Redis connection inside the `allow_domain` callback by accessing `auto_ssl.storage.adapter:get_connection()`.
 
+Note that a successfully served certificate is cached in memory in DER form for one hour, and that cache lookup happens *before* `allow_domain` is consulted. Removing a domain from the allowed set therefore only takes effect once its cached entry is gone: for one hour, or immediately after its next renewal (renewals invalidate the cache).
+
 *Example:*
 
 ```lua
