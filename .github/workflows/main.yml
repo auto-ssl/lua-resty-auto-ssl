@@ -24,7 +24,6 @@ jobs:
           - rocky
           - alpine
           - ubuntu
-          - openresty1.13
           - lua51
     steps:
       # Actions are pinned to the commit SHA of the release named in the

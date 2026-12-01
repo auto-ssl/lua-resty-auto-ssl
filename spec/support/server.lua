@@ -98,8 +98,8 @@ local function start_tunnel()
     local log_path = _M.tunnel_test_dir .. "/tunnel.log"
     local tunnel_process, exec_err = process.exec("sh", {
       "-c",
-      -- StrictHostKeyChecking=accept-new needs OpenSSH 7.6, while the
-      -- openresty1.13 image ships 7.4, so skip the known_hosts file instead.
+      -- accept-new needs OpenSSH 7.6; the tunnel host name is ephemeral, so
+      -- skip the known_hosts file entirely instead of pinning it.
       "exec ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null " ..
         "-o ExitOnForwardFailure=yes -o ServerAliveInterval=15 " ..
         "-R 80:127.0.0.1:9080 nokey@localhost.run -- --output json > " ..

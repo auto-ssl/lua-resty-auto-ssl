@@ -43,16 +43,6 @@ services:
     sysctls:
       net.core.somaxconn: 1024
     init: true
-  openresty1.13:
-    build:
-      context: .
-      dockerfile: Dockerfile-test-openresty1.13
-    volumes:
-      - .:/app
-      - openresty1.13_build_cache:/app/build
-    sysctls:
-      net.core.somaxconn: 1024
-    init: true
   lua51:
     build:
       context: .
@@ -68,5 +58,4 @@ volumes:
   rocky_build_cache:
   alpine_build_cache:
   ubuntu_build_cache:
-  openresty1.13_build_cache:
   lua51_build_cache:
