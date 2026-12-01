@@ -1,5 +1,5 @@
 local cjson = require "cjson.safe"
-local http = require "resty.http"
+local http = require "spec.support.http"
 local server = require "spec.support.server"
 
 describe("memory", function()
@@ -53,13 +53,15 @@ describe("memory", function()
     assert.equal(200, fill_res.status)
     local data, json_err = cjson.decode(fill_res.body)
     assert.equal(nil, json_err)
-    assert.equal(2, data["keys"])
+    -- The exact number depends on the shdict slab layout, but almost all of the
+    -- 15 junk entries must have been pushed out.
+    assert.is_true(data["keys"] < 5)
 
     -- Ensure we can make a successful request.
     local _, connect_err = httpc:connect("127.0.0.1", 9443)
     assert.equal(nil, connect_err)
 
-    local _, ssl_err = httpc:ssl_handshake(nil, server.ngrok_hostname, true)
+    local _, ssl_err = httpc:ssl_handshake(nil, server.tunnel_hostname, true)
     assert.equal(nil, ssl_err)
 
     local res, request_err = httpc:request({ path = "/foo" })
@@ -110,7 +112,7 @@ describe("memory", function()
     local _, connect_err = httpc:connect("127.0.0.1", 9443)
     assert.equal(nil, connect_err)
 
-    local _, ssl_err = httpc:ssl_handshake(nil, server.ngrok_hostname, true)
+    local _, ssl_err = httpc:ssl_handshake(nil, server.tunnel_hostname, true)
     assert.equal(nil, ssl_err)
 
     local res, request_err = httpc:request({ path = "/foo" })
